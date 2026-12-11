@@ -88,7 +88,7 @@ And no, it doesn't phone home: no analytics, no trackers, no "anonymous statisti
 
 > **If you can upload a photo and fill in a form, you can run this.**
 
-**Step 1 — Upload.** Download `jinx-harness-v2.1.0.zip` from
+**Step 1 — Upload.** Download `jinx-harness-v2.1.1.zip` from
 [**Releases**](../../releases/latest). In your hosting control panel
 (cPanel → *File Manager*), upload it into `public_html` and click **Extract**.
 
@@ -378,7 +378,7 @@ Full threat model — including what the MCP client deliberately does **not** tr
 **Plan C — VPS / local / systemd.**
 
 ```bash
-unzip jinx-harness-v2.1.0.zip -d jinx-harness && cd jinx-harness
+unzip jinx-harness-v2.1.1.zip -d jinx-harness && cd jinx-harness
 node app.js            # no config? the wizard binds 127.0.0.1:<port> — see console
 node app.js --check    # pre-flight self-test: files, secrets, Telegram, provider, MCP, disk
 ```

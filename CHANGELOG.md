@@ -1,5 +1,30 @@
 # Changelog
 
+## v2.1.1 — security: channel-ownership enforcement (2026-12-12)
+
+The headline: **the bot admin is no longer a god-bypass for channels.** A channel belongs to whoever manages it — everyone else, the bot admin included, needs real, live-verified authority to direct the bot there. Closes the "bot posted to a channel its requester does not own" incident.
+
+### Fixed (security)
+
+- **FIX 1 (critical) — no admin god-bypass**: `canTarget()` / `ensureManageable()` no longer skip channel-ownership checks for the bot admin. Channels/groups require the requester to actually manage the target chat (backend ACL, or live creator/administrator). Operator opt-back-in: `JINX_ADMIN_ALL_CHATS=1`.
+- **FIX 2 (high) — ownership takeover guard**: `recordOwnership()` no longer trusts `my_chat_member.from` blindly (any admin who re-added or re-saved the bot's rights could become — or replace — the registered owner). Ownership is registered only from a user verified LIVE as creator/administrator at add time, and an already-registered channel is never silently re-owned.
+- **FIX 3 (high) — live ACL re-verification**: every authorized channel action re-checks the requester's LIVE creator/administrator status (positive results cached `JINX_LIVE_AUTH_TTL_MS`, default 45 s) — a demoted or removed admin loses access immediately.
+- **FIX 4 (medium) — /admin first-claim lock**: an optional `ADMIN_CLAIM_TOKEN` (env) locks `/admin` claiming on a fresh bot.
+
+### Engine bundle
+
+- `patches/patch_sec_211.py` — 17 byte-precise patches on the v2.1.0 bundle (engine 9.3.1-oss → 9.3.2-oss); idempotent, aborts without writing if any anchor doesn't match exactly once. Existing v2.1.0 installs can patch in place; this release's zip already carries the patched bundle.
+
+### Tests
+
+- `unit-sec` (44 checks) — the full ACL matrix: recordOwnership (live-verified adder, never silently re-owned), canTarget (the incident: admin → channel owned by someone else = denied), ensureManageable (need-based gates + live re-verification)
+- `e2e-sec` (13 checks) — the incident replayed end-to-end against a roles-mocked Telegram API: owner posts ✓, bot admin into a channel they do NOT own → DENIED with nothing posted, demoted owner blocked live, takeover probe denied while the original owner keeps posting
+- Suite total: **static + 38 + 43 + 44 + 19 + 13 = 157 checks**, all offline
+
+### Upgrade from v2.1.0
+
+Fresh install: upload the new zip. Existing install: either re-upload, or patch in place — `python3 patches/patch_sec_211.py` then `node test/run-all.cjs` (157 checks). `portable/` (data + config) untouched.
+
 ## v2.1.0 — "Connect it yourself" (2026-11-20)
 
 The headline: **the agent can now connect MCP servers itself — with a human permission gate — and login-required (OAuth) servers just work.** Tell it *"connect to https://mcp.example.com/mcp"*; it shows you a 🔐 approval card (Allow / Deny / allow-for-this-run), then figures out what the server needs: nothing, an API key, or a full OAuth login.

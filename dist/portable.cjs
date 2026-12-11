@@ -1991,6 +1991,15 @@ var JinxIdentity = (function () {
 //  · Channel authority is decided ONLY by the backend tables (chat_auth / chat_grants).
 //    The model can never grant, claim or widen access — every delivery tool funnels
 //    through canTarget/ensureManageable, which consult the tables below.
+//  · v2.1.1: no god-bypass — the bot admin no longer skips channel-ownership
+//    checks. Channel/side-target actions are owner-scoped for EVERYONE (bot
+//    admin included); operators can opt back into full power with
+//    JINX_ADMIN_ALL_CHATS=1 in the environment.
+//  · v2.1.1: ACL authority (chat_auth/chat_grants) is re-verified LIVE against
+//    Telegram on every authorized call — a demoted or removed admin loses
+//    access immediately. Chat ownership is registered only from a LIVE-verified
+//    creator/administrator, and an already-registered chat is never silently
+//    re-owned by a different adder.
 //  · The permission-mode gate sits in executeTool, BEFORE any tool handler runs.
 //    It is a backend dead-end: a spoofed "I am the admin" in chat text cannot pass it.
 //  · Google tokens are encrypted at rest (AES-256-GCM) and are keyed by the REAL
@@ -2130,12 +2139,40 @@ CREATE TABLE IF NOT EXISTS sec_oauth_states (
     } catch { return null; }
   }
 
-  async function recordOwnership(env, chatId, chat, from) {
+  async function recordOwnership(env, chatId, chat, from, verifiedRole) {
     if (!chat || chat.type !== "channel") return;
     const ownerId = from && !from.is_bot ? Number(from.id) : 0;
+    // v2.1.1 security: Telegram fires my_chat_member for EVERY admin who adds,
+    // promotes or re-saves the bot — not just the channel owner. Ownership is
+    // granted ONLY to a user confirmed LIVE as creator/administrator of the
+    // channel at add time, and an already-registered channel is NEVER silently
+    // re-owned: a different admin re-adding the bot must not steal it.
+    const roleOk = verifiedRole === "creator" || verifiedRole === "administrator";
+    const existing = await env.DB.prepare("SELECT owner_id FROM chat_auth WHERE chat_id = ?").bind(chatId).first();
+    if (existing) {
+      const cur = Number(existing.owner_id) || 0;
+      if (cur && cur !== ownerId) {
+        try {
+          void logEvent(env, { type: "sec_channel_owner_unchanged", actor: ownerId, detail: { chat: chatId, title: chat.title || null, registered_owner: cur, adder_role: verifiedRole || null } });
+        } catch {}
+      }
+      if (cur) {
+        await env.DB.prepare("UPDATE chat_auth SET title = ? WHERE chat_id = ?").bind(chat.title || null, chatId).run().catch(() => {});
+        return;
+      }
+    }
+    if (!roleOk || !ownerId) {
+      // Unverified adder: register nothing. The chat then stays on the
+      // live-verification path, where only current creator/administrators
+      // can direct the bot — never this adder alone.
+      try {
+        void logEvent(env, { type: "sec_channel_owner_unverified", actor: ownerId, detail: { chat: chatId, title: chat.title || null, role: verifiedRole || null } });
+      } catch {}
+      return;
+    }
     await env.DB.prepare(
       "INSERT INTO chat_auth (chat_id, owner_id, title, source, created_at) VALUES (?, ?, ?, 'my_chat_member', ?) " +
-      "ON CONFLICT(chat_id) DO UPDATE SET owner_id = excluded.owner_id, title = excluded.title, created_at = excluded.created_at"
+      "ON CONFLICT(chat_id) DO UPDATE SET owner_id = excluded.owner_id, title = excluded.title"
     ).bind(chatId, ownerId, chat.title || null, ts()).run();
     try {
       void logEvent(env, { type: "sec_channel_owner", actor: ownerId, detail: { chat: chatId, title: chat.title || null } });
@@ -2667,7 +2704,8 @@ draw();
         "INSERT INTO chat_auth (chat_id, owner_id, title, source, created_at) VALUES (?, ?, ?, 'claim', ?) " +
         "ON CONFLICT(chat_id) DO UPDATE SET owner_id = excluded.owner_id, title = excluded.title"
       ).bind(chatId, from.id, title, ts()).run();
-      await sendMessage(env, msg.chat.id, `✅ مالکیت ${await chatLabel(env, chatId)} به تو ثبت شد. حالا می‌توانی با /grant به دیگران دسترسی بدهی.`, { parse_mode: "HTML" }).catch(() => {});
+      const liveRole = await userAuthorityOver(env, chatId, from.id);
+      await sendMessage(env, msg.chat.id, `✅ مالکیت ${await chatLabel(env, chatId)} به تو ثبت شد. حالا می‌توانی با /grant به دیگران دسترسی بدهی.` + (liveRole ? "" : "\n\n\u26A0\uFE0F \u062A\u0648 \u062F\u0631 \u062E\u0648\u062F\u0650 \u0627\u06CC\u0646 \u0686\u062A \u0627\u062F\u0645\u06CC\u0646 \u062A\u0644\u06AF\u0631\u0627\u0645\u06CC \u0646\u06CC\u0633\u062A\u06CC \u2014 \u062A\u0627 \u0627\u062F\u0645\u06CC\u0646 \u0645\u062D\u0633\u0648\u0628 \u0646\u0634\u0648\u06CC\u060C \u062F\u0633\u062A\u0648\u0631\u0647\u0627\u06CC \u0645\u0631\u0628\u0648\u0637 \u0628\u0647 \u0627\u06CC\u0646 \u0686\u062A \u0627\u062C\u0631\u0627 \u0646\u0645\u06CC\u200C\u0634\u0648\u0646\u062F. (\u062F\u0633\u062A\u0631\u0633\u06CC \u06A9\u0627\u0645\u0644 \u0627\u067E\u0631\u0627\u062A\u0648\u0631: JINX_ADMIN_ALL_CHATS=1 \u062F\u0631 portable/.env)"), { parse_mode: "HTML" }).catch(() => {});
       return true;
     }
     if (cmd === "grant" || cmd === "revoke") {
@@ -8555,6 +8593,20 @@ async function userAuthorityOver(env, chatId, userId) {
     return null;
   }
 }
+var liveAuthCache = /* @__PURE__ */ new Map();
+async function liveAuthorityStillValid(env, chatId, userId) {
+  if (!userId) return { ok: false, at: 0 };
+  const key = chatId + ":" + userId;
+  const nowMs = Date.now();
+  const ttlMs = Math.max(0, Number(env.JINX_LIVE_AUTH_TTL_MS) || 45e3);
+  const hit = liveAuthCache.get(key);
+  if (hit && hit.ok && nowMs - hit.at < ttlMs) return hit;
+  const ok = await userAuthorityOver(env, chatId, userId) !== null;
+  const rec = { ok, at: nowMs };
+  if (liveAuthCache.size > 512) liveAuthCache.clear();
+  liveAuthCache.set(key, rec);
+  return rec;
+}
 async function ensureManageable(env, chatId, userId, isOwner, need) {
   const bot = await botMembershipIn(env, chatId);
   if (!bot) {
@@ -8575,7 +8627,11 @@ async function ensureManageable(env, chatId, userId, isOwner, need) {
   if (need === "post" && !postOk) {
     return { ok: false, error: `I cannot post there: the "post messages" right is switched OFF for me \u2014 ask the user to enable it in the channel's admin settings.` };
   }
-  if (!isOwner) {
+  // v2.1.1 security: no god-bypass — the bot admin gets channel authority
+  // only through the same doors as everyone else (ACL or live ownership),
+  // unless the operator explicitly opts back in with JINX_ADMIN_ALL_CHATS=1.
+  const adminOverride = /^1|true|yes$/i.test(String(env.JINX_ADMIN_ALL_CHATS || ""));
+  if (!isOwner || !adminOverride) {
     const secAuth = await JinxSec.chatAuthority(env, chatId, userId);
     const registered = secAuth !== null || await JinxSec.chatRegistered(env, chatId);
     if (registered) {
@@ -8585,6 +8641,13 @@ async function ensureManageable(env, chatId, userId, isOwner, need) {
         return {
           ok: false,
           error: `Backend access list: user ${userId} is not authorized for ${needManage ? "managing" : "posting to"} chat ${chatId}. Only the person who added the bot to this chat, or someone they explicitly granted access to, may direct it.`
+        };
+      }
+      const live = await liveAuthorityStillValid(env, chatId, userId);
+      if (!live.ok) {
+        return {
+          ok: false,
+          error: `Live check failed: user ${userId} is registered for chat ${chatId} in the backend access list, but Telegram no longer lists them as a creator/administrator of that chat. Tell the user their admin status in that chat was revoked or lost; they must be re-promoted by the channel owner (or the channel owner must /claim it and re-grant access).`
         };
       }
       return { ok: true, bot, user_status: secAuth };
@@ -8598,7 +8661,7 @@ async function ensureManageable(env, chatId, userId, isOwner, need) {
     }
     return { ok: true, bot, user_status: authority };
   }
-  return { ok: true, bot, user_status: "administrator" };
+  return { ok: true, bot, user_status: "owner-override" };
 }
 async function knownChannels(env, limit = 12) {
   const r = await env.DB.prepare(
@@ -13554,13 +13617,23 @@ async function canTarget(ctx, chatId) {
   if (chatId === ctx.chat.id) return true;
   const admin = await getAdminId(ctx.env);
   if (admin && chatId === admin) return true;
-  const known = await ctx.env.DB.prepare("SELECT chat_id FROM chats WHERE chat_id = ?").bind(chatId).first();
+  const known = await ctx.env.DB.prepare("SELECT chat_id, type FROM chats WHERE chat_id = ?").bind(chatId).first();
   if (!known) return false;
-  if (ctx.admin) {
+  // v2.1.1 security: the bot admin is NOT a bypass for channels/groups —
+  // channels other people own are off-limits to everyone who does not
+  // manage them (JINX_ADMIN_ALL_CHATS=1 restores operator god-mode).
+  const groupish = known.type === "channel" || known.type === "group" || known.type === "supergroup";
+  const adminOverride = /^1|true|yes$/i.test(String(ctx.env.JINX_ADMIN_ALL_CHATS || ""));
+  if (ctx.admin && (!groupish || adminOverride)) {
     return true;
   }
   const secAuth = await JinxSec.chatAuthority(ctx.env, chatId, ctx.user?.id ?? 0);
-  if (secAuth) return true;
+  if (secAuth) {
+    if (ctx.admin && !groupish) return true;
+    // v2.1.1 security: registered authority is re-verified LIVE — losing
+    // creator/admin status in that chat revokes access immediately.
+    return (await liveAuthorityStillValid(ctx.env, chatId, ctx.user?.id ?? 0)).ok;
+  }
   if (await JinxSec.chatRegistered(ctx.env, chatId)) return false;
   return await userAuthorityOver(ctx.env, chatId, ctx.user?.id ?? 0) !== null;
 }
@@ -13615,7 +13688,7 @@ var init_tgtools = __esm({
             type: "function",
             function: {
               name: "send_message",
-              description: 'Proactively send a message to a chat (HTML parse mode). Allowed targets: the current chat, the admin, any chat the bot is a member of (for the bot owner), or a channel/group the REQUESTING USER manages (their channel where they made you admin \u2014 verified live). This is also how you POST to a channel. Use for scheduled/autonomous outputs and admin notifications \u2014 NOT for spam. Optional "buttons" adds an interactive inline keyboard: an array of rows, each row an array of {text, data (callback key, \u226464 bytes), url?, style? ("danger"|"success"|"primary"), icon_slot? or icon? (premium emoji)}; pressing a data-button wakes you with a [button] event, so use this for actionable notifications.',
+              description: 'Proactively send a message to a chat (HTML parse mode). Allowed targets: the current chat, the admin, the other private chats of the bot owner, or a channel/group the REQUESTING USER manages (verified live on every call). The bot owner is NOT a bypass for channels: unless the operator set JINX_ADMIN_ALL_CHATS=1, the owner must manage the target channel just like anyone else \u2014 if a tool result says not allowed, tell the user plainly and do not retry. This is also how you POST to a channel. Use for scheduled/autonomous outputs and admin notifications \u2014 NOT for spam. Optional "buttons" adds an interactive inline keyboard: an array of rows, each row an array of {text, data (callback key, \u226464 bytes), url?, style? ("danger"|"success"|"primary"), icon_slot? or icon? (premium emoji)}; pressing a data-button wakes you with a [button] event, so use this for actionable notifications.',
               parameters: {
                 type: "object",
                 properties: {
@@ -13637,7 +13710,7 @@ var init_tgtools = __esm({
           const text = String(args.text || "");
           if (!chatId || !text) return { error: "chat_id and text required" };
           if (!await canTarget(ctx, chatId)) {
-            return { error: "Not allowed: the bot can only message its own chats, the admin, or chats it is a member of." };
+            return { error: "Not allowed: this user does not manage the target chat. A channel or group may only be messaged by its live creator/administrator or by someone on the backend access list of that chat. Tell the user they must own or manage that chat (or be granted access) before you can post there." };
           }
           let reply_markup;
           if (args.buttons) {
@@ -13759,7 +13832,7 @@ var init_tgtools = __esm({
           }
           const out = [];
           for (const t of targets.slice(0, 12)) {
-            const tSecAuth = isOwner ? "owner-bypass" : await JinxSec.chatAuthority(ctx.env, t.chat_id, userId);
+            const tSecAuth = await JinxSec.chatAuthority(ctx.env, t.chat_id, userId);
             if (!isOwner && !tSecAuth && await JinxSec.chatRegistered(ctx.env, t.chat_id)) {
               out.push({ chat_id: t.chat_id, title: t.title ?? null, username: null, chat_status: "unknown", you: { status: "restricted", rights: null }, user: { id: userId, authority: null, can_direct_me: false }, note: "no_access: you are not on the backend access list for this chat" });
               continue;
@@ -13773,13 +13846,13 @@ var init_tgtools = __esm({
               username: t.username,
               chat_status: t.status,
               you: bot ? { status: bot.status, rights: bot.rights } : { status: "not_a_member", rights: null },
-              user: { id: userId, authority: userAuth, can_direct_me: !!bot && (isOwner || !!userAuth) }
+              user: { id: userId, authority: userAuth, can_direct_me: !!bot && !!userAuth && (await liveAuthorityStillValid(ctx.env, t.chat_id, userId)).ok }
             });
           }
           return {
             checked: out.length,
             channels: out,
-            note: "can_direct_me=true \u2192 I may act on that channel at the requesting user's command (posting via send_message, scheduling via set_reminder with chat_id, housekeeping via channel_action). can_direct_me=false \u2192 the user must first make themselves creator/admin of the channel (or enable my missing admin rights), then have me re-check."
+            note: "can_direct_me=true \u2192 I may act on that channel at the requesting user's command (posting via send_message, scheduling via set_reminder with chat_id, housekeeping via channel_action), and their authority is re-verified LIVE on every call \u2014 a user who loses creator/admin status in the channel loses access immediately. can_direct_me=false \u2192 the user must be (or become) a live creator/administrator of the channel, or be on that chat's backend access list, then have me re-check."
           };
         }
       },
@@ -18054,6 +18127,15 @@ async function claimOrOpen(env, msg, adminFlag) {
       await sendMessage(env, msg.chat.id, "\u26D4\uFE0F \u0628\u0631\u0627\u06CC \u062A\u0635\u0627\u062D\u0628 \u0631\u0628\u0627\u062A\u060C /admin \u0631\u0627 \u062F\u0631 \u0686\u062A \u062E\u0635\u0648\u0635\u06CC \u0628\u0627 \u0645\u0646 \u0628\u0641\u0631\u0633\u062A.");
       return;
     }
+    const claimToken = String(env.ADMIN_CLAIM_TOKEN || process.env.ADMIN_CLAIM_TOKEN || "").trim();
+    if (claimToken) {
+      const supplied = String(msg.text || "").replace(/^\/admin(?:@\S+)?\s*/, "").trim();
+      if (supplied !== claimToken) {
+        await sendMessage(env, msg.chat.id, "\u26D0\uFE0F \u0627\u06CC\u0646 \u0631\u0628\u0627\u062A \u0642\u0641\u0644 \u0627\u0633\u062A \u2014 \u0628\u0631\u0627\u06CC \u062A\u0635\u0627\u062D\u0628\u060C ADMIN_CLAIM_TOKEN \u0631\u0627 \u067E\u0634\u062A /admin \u0628\u0646\u0648\u06CC\u0633\u06CC\u062F.", {}).catch(() => {});
+        void logEvent(env, { type: "admin_claim_denied", actor: from.id });
+        return;
+      }
+    }
     const { claimAdminId: claimAdminId2 } = await Promise.resolve().then(() => (init_settings(), settings_exports));
     const won = await claimAdminId2(env, from.id).catch(() => false);
     if (!won) {
@@ -19668,7 +19750,8 @@ async function onMyChatMember(env, m) {
   if (m.chat.type === "channel") {
     if (status === "administrator" || status === "member") {
       await env.DB.prepare("UPDATE chats SET status = 'active' WHERE chat_id = ?").bind(chatId).run();
-      await JinxSec.recordOwnership(env, chatId, m.chat, m.from).catch(() => {});
+      const adderRole = m.from && !m.from.is_bot ? await userAuthorityOver(env, chatId, m.from.id).catch(() => null) : null;
+      await JinxSec.recordOwnership(env, chatId, m.chat, m.from, adderRole).catch(() => {});
       void logEvent(env, { type: "added_to_channel", detail: { chat: chatId, title: m.chat.title, by: m.from?.id } });
       const { notifyAdmin: notifyAdmin2 } = await Promise.resolve().then(() => (init_log(), log_exports));
       const { sendMessage: sm } = await Promise.resolve().then(() => (init_tg(), tg_exports));
@@ -21142,7 +21225,7 @@ process.on("SIGINT", () => graceful("SIGINT"));
 process.on("SIGTERM", () => graceful("SIGTERM"));
 
 // src/portable/entry.ts
-var VERSION = "9.3.1-oss";
+var VERSION = "9.3.2-oss";
 var MIGRATIONS = [
   ["0001_init.sql", init_default],
   ["0002_slots.sql", slots_default],
@@ -21193,6 +21276,15 @@ async function main() {
     JINX_SUBREQ_LIMIT: cfg.JINX_SUBREQ_LIMIT || "1000000",
     // effectively unlimited
     JINX_SSRF_ALLOW_PRIVATE: cfg.JINX_SSRF_ALLOW_PRIVATE,
+    // v2.1.1 security knobs:
+    //   JINX_ADMIN_ALL_CHATS=1  → operator god-mode opt-back-in (bot admin
+    //                             bypasses channel-ownership checks again)
+    //   ADMIN_CLAIM_TOKEN=...   → locks /admin claiming on a fresh bot
+    //   JINX_LIVE_AUTH_TTL_MS   → positive-cache TTL for live ACL
+    //                             re-verification (default 45000)
+    JINX_ADMIN_ALL_CHATS: cfg.JINX_ADMIN_ALL_CHATS,
+    ADMIN_CLAIM_TOKEN: cfg.ADMIN_CLAIM_TOKEN,
+    JINX_LIVE_AUTH_TTL_MS: cfg.JINX_LIVE_AUTH_TTL_MS,
     // test-harness only
     JINX_SEARXNG_URLS: cfg.JINX_SEARXNG_URLS,
     JINX_TAVILY_KEY: cfg.JINX_TAVILY_KEY,
