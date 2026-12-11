@@ -1,29 +1,51 @@
 # Changelog
 
-## v2.1.1 — security: channel-ownership enforcement (2026-12-12)
+## v2.5.0 — "Principal Skill Library, Official GitHub Skill Installer & IDE-Grade Coding Engine" (2026-12-11)
 
-The headline: **the bot admin is no longer a god-bypass for channels.** A channel belongs to whoever manages it — everyone else, the bot admin included, needs real, live-verified authority to direct the bot there. Closes the "bot posted to a channel its requester does not own" incident.
+### Added & Re-Engineered
+- **32 Principal-Engineered Skills (`src/skills/library/`)**: Completely rewrote all 29 bundled playbooks and added 3 specialized engineering skills (`refactoring-architecture`, `database-sql-design`, `frontend-engineering`) with concrete execution protocols, tool choreography, quality gates, bilingual EN/FA synonym-aware triggers, and hard anti-patterns.
+- **Official GitHub Skill Installer (`src/skills/github.js`, `migrations/0007_skills_and_coding_v25.sql`)**: Install any skill directly from GitHub (`https://github.com/owner/repo`, `/tree/<branch>/<dir>`, `/blob/<branch>/.../SKILL.md`, `raw.githubusercontent.com`, or `owner/repo[@branch][/subpath]`) via `install_skill_from_github` or `/skills install`. Automatically discovers `SKILL.md` (including multi-skill repos), downloads companion `references/`/`templates/`/`examples/` (accessed on demand via `read_skill_resource`), runs a static security audit (`auditSkillSafety` blocking prompt-override, secret-exfiltration, and pipe-to-shell patterns), and tracks commit SHA + SHA-256 provenance for one-command updates (`update_github_skill`, `/skills update <id>`).
+- **IDE-Grade Coding Workspace (`src/tools/workspace.js`)**:
+  - `check_syntax`: Static analyzer catching JS/JSON syntax errors, broken relative `require()` paths, DFS circular dependency cycles, orphan modules, and leftover TODOs/stubs/secrets before execution.
+  - `project_symbols`: Fast codebase indexer mapping exports, classes, functions, arrow exports, and exact line numbers across the project in one call.
+  - `read_files` upgraded with line-numbered output and `start_line` / `end_line` slice ranges.
+  - Built-in VCS checkpoints: `project_snapshot`, unified line-by-line `project_diff`, and atomic `project_rollback`.
+  - Upgraded QuickJS sandbox & test runner: pure-JS `node:path` and `node:url` shims, `describe`/`it`/`beforeEach`/`afterEach` suites, structural `deepEqual` (key-order-independent Objects/Arrays/Dates/RegExps/Maps/Sets), and `assert.match`/`includes`/`closeTo`.
 
-### Fixed (security)
+## v2.4.0 — "True 24/7 Proactive Autonomous Agent" (2026-12-10)
 
-- **FIX 1 (critical) — no admin god-bypass**: `canTarget()` / `ensureManageable()` no longer skip channel-ownership checks for the bot admin. Channels/groups require the requester to actually manage the target chat (backend ACL, or live creator/administrator). Operator opt-back-in: `JINX_ADMIN_ALL_CHATS=1`.
-- **FIX 2 (high) — ownership takeover guard**: `recordOwnership()` no longer trusts `my_chat_member.from` blindly (any admin who re-added or re-saved the bot's rights could become — or replace — the registered owner). Ownership is registered only from a user verified LIVE as creator/administrator at add time, and an already-registered channel is never silently re-owned.
-- **FIX 3 (high) — live ACL re-verification**: every authorized channel action re-checks the requester's LIVE creator/administrator status (positive results cached `JINX_LIVE_AUTH_TTL_MS`, default 45 s) — a demoted or removed admin loses access immediately.
-- **FIX 4 (medium) — /admin first-claim lock**: an optional `ADMIN_CLAIM_TOKEN` (env) locks `/admin` claiming on a fresh bot.
+### Added
+- **Zero-Token Deterministic Watchers (`src/lib/autonomous.js`, `migrations/0006_autonomous_247.sql`)**: Monitor URLs (normalized HTML diff), RSS/Atom feeds (GUID tracking), JSON APIs (zero-eval safe condition parser like `bitcoin.usd < 60000` or `tag_name changed`), and HTTP uptime probes — spending **0 LLM tokens** when nothing changed and waking the agent only on real deltas. All fetches go through `safeFetch` with SSRF/private-IP blocking.
+- **Authenticated Inbound Webhooks (`POST /hooks/:id`)**: Generate per-watcher webhook endpoints secured with constant-time `X-Hub-Signature-256` (GitHub/Stripe HMAC-SHA256) or `X-Webhook-Token` / Bearer auth, 128 KB payload cap, burst rate limiting, and optional JSON condition filtering.
+- **Long-Horizon Autonomous Missions (`/mission`, `mission_create`, `mission_update_state`)**: Multi-day scheduled missions with persistent SQLite working memory (`state_json`) across wake-ups, daily run caps, auto-expiry, and `[[SILENT]]` / `[[NOOP]]` noise suppression (zero phantom typing indicators or empty notifications).
+- **Signal Hygiene — Deduplication, Quiet Hours & Daily Digest (`/quiet`, `/digest`)**: Content-hash event deduplication, timezone-aware Quiet Hours (including midnight wrap like `23:00-07:30`) that defer non-urgent updates into a single morning Daily Briefing while letting `urgent` alerts (such as server outages) break through immediately.
+- **Shared-Hosting Survival & Production Guardrails (`/internal/heartbeat`, `/heartbeat`)**: Dedicated token-authenticated HTTP heartbeat endpoint (`GET/POST /internal/heartbeat`) with in-flight mutex, cooldown protection, bounded tick budget, atomic SQLite watcher claiming, exponential-backoff Circuit Breaker (auto-pauses after 5 consecutive errors), and a separate **24h background token budget cap** (`daily_bg_token_cap` / `JINX_BG_DAILY_TOKEN_CAP`) with zero-token fallback alerts.
+- **Native LLM Autonomy Tools (`src/tools/autonomous.js`)**: `watch_create`, `watch_list`, `watch_toggle`, `watch_delete`, `mission_create`, `mission_list`, `mission_update_state`, `mission_stop`, `set_quiet_hours`, and `digest_flush` — manage 24/7 autonomy in plain Persian or English.
 
-### Engine bundle
+## v2.3.0 — "Production Architecture & Power-User Suite" (2026-12-10)
 
-- `patches/patch_sec_211.py` — 17 byte-precise patches on the v2.1.0 bundle (engine 9.3.1-oss → 9.3.2-oss); idempotent, aborts without writing if any anchor doesn't match exactly once. Existing v2.1.0 installs can patch in place; this release's zip already carries the patched bundle.
+### Architecture
+- **Centralized Configuration (`src/core/config.js`)**: Single source of truth for env parsing, portable defaults, boot validation (`validateBootConfig`), and secret-safe config diagnostics (`safeConfigSummary`).
+- **Error Taxonomy & Automatic Secret Redaction (`src/core/errors.js`, `src/lib/log.js`)**: Typed domain errors (`ConfigError`, `AuthError`, `QuotaError`, `ValidationError`), smart provider error classification, and automatic scrubbing of Telegram tokens, API keys (`sk-*`, `gsk_*`, `AIza*`), Bearer headers, and query secrets across all SQLite event logs, console output, and admin alerts.
+- **Unified Access & Quota Policy Engine (`src/core/access.js`)**: Eliminates duplicated ban/maintenance/admin-only/quota checks across message, button, and widget handlers, and adds optional **per-user 24h token budgets** (`quota.tokens_per_day` / `JINX_DAILY_TOKEN_CAP`).
+- **Declarative Command Registry (`src/core/command-registry.js`)**: Single command catalog driving Telegram `setMyCommands` and bilingual `/help` reference tables.
+- **Automated Telemetry Retention & Web Admin API**: 90-day automatic pruning of `token_usage` and `context_compactions` in `cron.js`, plus `/admin/api/tokens` and `tokens24h` inside `/admin/api/stats`.
+- **Architecture Documentation (`docs/ARCHITECTURE.md`)**: Complete system dataflow, module boundaries, security model, and verification pyramid.
 
-### Tests
+### Added (Zero-Hassle Features)
+- **`/mode` (`/style`, `/lang`)**: Per-user response style presets (`Balanced`, `Concise`, `Detailed`, `Code-First`, `Tutor`) and language preference (`Auto` / `Persian` / `English`), stored in `users.prefs` and injected directly into the agent prompt.
+- **`/export [md|html|json]`**: One-tap downloadable chat history export via Telegram document delivery (escaped standalone HTML, formatted Markdown, or structured JSON).
+- **`/undo` (`/back`)**: Clean 1-turn rewind that removes only the last user+assistant exchange from short-term history without wiping the chat.
+- **`/pin` & `/pins`**: Bookmark any replied message or note into durable high-importance memory (`kind='pin'`) that survives automatic context compaction, with inline unpin buttons.
+- **`/doctor` (`/health`)**: Admin-only live 6-point self-diagnostics report (SQLite, active provider & latency, key pool/failover, 24h token telemetry & compaction savings, security posture, runtime/errors) rendered in Telegram Rich HTML.
 
-- `unit-sec` (44 checks) — the full ACL matrix: recordOwnership (live-verified adder, never silently re-owned), canTarget (the incident: admin → channel owned by someone else = denied), ensureManageable (need-based gates + live re-verification)
-- `e2e-sec` (13 checks) — the incident replayed end-to-end against a roles-mocked Telegram API: owner posts ✓, bot admin into a channel they do NOT own → DENIED with nothing posted, demoted owner blocked live, takeover probe denied while the original owner keeps posting
-- Suite total: **static + 38 + 43 + 44 + 19 + 13 = 157 checks**, all offline
+## v2.2.0 — "Precision Hourly Token Telemetry & Smart Context Compaction" (2026-12-10)
 
-### Upgrade from v2.1.0
+- **Hourly Per-User Token Analytics (`/tokens`, `/tokens all`, `/tokens <uid>`)**: Tracks exact prompt, completion, cached, reasoning, total tokens, context fill %, and estimated USD cost per local hour with 24h sparklines, time-of-day distribution, and Telegram Bot API 10.3 Rich HTML reports.
+- **5-Tier Model Context Auto-Detection (`src/lib/model-context.js`)**: Override → runtime overflow learning → live `/models` probe → 50+ model catalog → safe 128K fallback, with multi-script Persian/CJK/image BPE estimation.
+- **3-Stage Progressive Context Compaction (`src/lib/compact.js`, `/compact`)**: Atomic tool-call grouping, Stage 1 zero-LLM micro-compaction, Stage 2 semantic rolling checkpoints with deterministic extractive fallback, and Stage 3 emergency overflow recovery.
 
-Fresh install: upload the new zip. Existing install: either re-upload, or patch in place — `python3 patches/patch_sec_211.py` then `node test/run-all.cjs` (157 checks). `portable/` (data + config) untouched.
+---
 
 ## v2.1.0 — "Connect it yourself" (2026-11-20)
 

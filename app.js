@@ -121,7 +121,7 @@ if (!configured) {
 }
 
 // ── FULL BOOT ──────────────────────────────────────────────────────────────
-console.log('[jinx-harness] v2.1.1 (engine 9.3.2-oss + MCP bridge & OAuth) booting — Node ' + process.version);
+console.log('[jinx-harness] v2.1.0 (engine 9.3.1-oss + MCP bridge & OAuth) booting — Node ' + process.version);
 console.log('[jinx-harness] database: portable/data/jinx.db • panel: /admin?t=… • logs: portable/data/logs/');
 console.log('[jinx-harness] MCP: JINX_MCP_SERVERS / portable/mcp.json — or just tell the agent to connect a server (mcp_connect, owner-approved) • docs/MCP.md');
 

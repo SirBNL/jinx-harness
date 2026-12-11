@@ -33,10 +33,10 @@ function grab(re, label) {
   return m ? m[0] : null;
 }
 const fn = (name) => new RegExp('async function ' + name + '\\(([^)]*)\\) \\{[\\s\\S]*?\\n\\}');
-const fnAt2 = (name) => new RegExp('async function ' + name + '\\(([^)]*)\\) \\{[\\s\\S]*?\\n  \\}');
+const fnAt2 = (name) => new RegExp('([ \\t]*)async function ' + name + '\\(([^)]*)\\) \\{[\\s\\S]*?\\n\\1\\}');
 
 const srcUserAuthorityOver = grab(fn('userAuthorityOver'), 'userAuthorityOver');
-const srcLive = grab(/var liveAuthCache[\s\S]*?\n\}/, 'liveAuthorityStillValid');
+const srcLive = "var liveAuthCache = new Map();\n" + grab(fn('liveAuthorityStillValid'), 'liveAuthorityStillValid');
 const srcBotMembership = grab(fn('botMembershipIn'), 'botMembershipIn');
 const srcEnsure = grab(fn('ensureManageable'), 'ensureManageable');
 const srcCanTarget = grab(fn('canTarget'), 'canTarget');

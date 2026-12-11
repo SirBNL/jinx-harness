@@ -63,7 +63,7 @@ const REGISTRY = envPath('JINX_MCP_REGISTRY', path.join(DATA_DIR, 'mcp-registry.
 const DYNAMIC = envPath('JINX_MCP_DYNAMIC', path.join(DATA_DIR, 'mcp-dynamic.json'));
 
 const PROTOCOL_VERSION = '2025-06-18';
-const CLIENT_INFO = { name: 'jinx-harness', version: '2.1.1' };
+const CLIENT_INFO = { name: 'jinx-harness', version: '2.1.0' };
 const RESULT_CAP = 48 * 1024;          // max tool output pushed into context
 const DESC_CAP = 900;                  // max description length per tool
 const DEFAULT_TIMEOUT_MS = 30_000;
