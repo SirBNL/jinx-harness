@@ -1,0 +1,186 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 480" width="1200" height="480" role="img" aria-label="Jinx Harness v2.3 System Architecture and Animated Dataflow">
+  <defs>
+    <linearGradient id="archBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070b17"/>
+      <stop offset="100%" stop-color="#0d1428"/>
+    </linearGradient>
+
+    <linearGradient id="coreGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0e7490" stop-opacity="0.32"/>
+      <stop offset="50%" stop-color="#5b21b6" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#047857" stop-opacity="0.32"/>
+    </linearGradient>
+
+    <linearGradient id="coreStroke" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="50%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+
+    <filter id="softGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="3.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+      .flow-fwd {
+        stroke-dasharray: 14 26;
+        animation: dashFwd 1.5s linear infinite;
+      }
+      .flow-slow {
+        stroke-dasharray: 12 30;
+        animation: dashFwd 2.1s linear infinite;
+      }
+      .pulse-hub {
+        animation: hubPulse 3.4s ease-in-out infinite;
+      }
+      .led {
+        animation: ledBlink 2.2s ease-in-out infinite;
+      }
+
+      @keyframes dashFwd {
+        from { stroke-dashoffset: 80; }
+        to { stroke-dashoffset: 0; }
+      }
+      @keyframes hubPulse {
+        0%, 100% { stroke-opacity: 0.7; }
+        50% { stroke-opacity: 1; }
+      }
+      @keyframes ledBlink {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.3; }
+      }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="1" y="1" width="1198" height="478" rx="18" fill="url(#archBg)" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Top Header -->
+  <rect x="1" y="1" width="1198" height="48" rx="18" fill="#0f172a"/>
+  <rect x="1" y="30" width="1198" height="19" fill="#0f172a"/>
+  <line x1="1" y1="49" x2="1199" y2="49" stroke="#1e293b" stroke-width="1"/>
+  <circle class="led" cx="28" cy="25" r="5" fill="#22d3ee"/>
+  <text x="44" y="29" class="mono" font-size="12.5" font-weight="700" fill="#e2e8f0" letter-spacing="1.2">SYSTEM ARCHITECTURE &amp; LIVE REQUEST PIPELINE</text>
+  <text x="1172" y="29" text-anchor="end" class="mono" font-size="11.5" fill="#64748b">src/core/* · zero-build bundle · fail-closed security</text>
+
+  <!-- Animated Connector Lines: Row 1 Horizontal -->
+  <g fill="none" stroke-linecap="round">
+    <!-- Node 1 -> Node 2 -->
+    <line x1="336" y1="134" x2="438" y2="134" stroke="#1e293b" stroke-width="4"/>
+    <line class="flow-fwd" x1="336" y1="134" x2="438" y2="134" stroke="#22d3ee" stroke-width="2.5" filter="url(#softGlow)"/>
+    <polygon points="434,128 446,134 434,140" fill="#22d3ee"/>
+
+    <!-- Node 2 -> Node 3 -->
+    <line x1="762" y1="134" x2="864" y2="134" stroke="#1e293b" stroke-width="4"/>
+    <line class="flow-fwd" x1="762" y1="134" x2="864" y2="134" stroke="#a78bfa" stroke-width="2.5" filter="url(#softGlow)"/>
+    <polygon points="860,128 872,134 860,140" fill="#a78bfa"/>
+
+    <!-- Node 3 -> Core Hub -->
+    <path d="M 1018 192 L 1018 214 L 600 214 L 600 232" stroke="#1e293b" stroke-width="4"/>
+    <path class="flow-slow" d="M 1018 192 L 1018 214 L 600 214 L 600 232" stroke="#34d399" stroke-width="2.5" filter="url(#softGlow)"/>
+    <polygon points="594,227 600,238 606,227" fill="#34d399"/>
+
+    <!-- Core Hub -> 4 Tool Swarm Cards -->
+    <path d="M 380 342 L 380 356 L 166 356 L 166 372" stroke="#1e293b" stroke-width="3.5"/>
+    <path class="flow-slow" d="M 380 342 L 380 356 L 166 356 L 166 372" stroke="#22d3ee" stroke-width="2.2"/>
+
+    <path d="M 520 342 L 520 356 L 455 356 L 455 372" stroke="#1e293b" stroke-width="3.5"/>
+    <path class="flow-slow" d="M 520 342 L 520 356 L 455 356 L 455 372" stroke="#a78bfa" stroke-width="2.2"/>
+
+    <path d="M 680 342 L 680 356 L 745 356 L 745 372" stroke="#1e293b" stroke-width="3.5"/>
+    <path class="flow-slow" d="M 680 342 L 680 356 L 745 356 L 745 372" stroke="#34d399" stroke-width="2.2"/>
+
+    <path d="M 820 342 L 820 356 L 1034 356 L 1034 372" stroke="#1e293b" stroke-width="3.5"/>
+    <path class="flow-slow" d="M 820 342 L 820 356 L 1034 356 L 1034 372" stroke="#f59e0b" stroke-width="2.2"/>
+  </g>
+
+  <!-- ROW 1: INGRESS / RUNTIME / SECURITY GATE -->
+  <!-- Card 1: Telegram Ingress -->
+  <g>
+    <rect x="40" y="76" width="296" height="116" rx="14" fill="#0f172a" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="1.5"/>
+    <rect x="56" y="90" width="90" height="20" rx="10" fill="#164e63"/>
+    <text x="101" y="104" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#67e8f9">01 · INGRESS</text>
+    <text x="56" y="132" class="sans" font-size="17" font-weight="700" fill="#f8fafc">Telegram Bot API 10.3</text>
+    <text x="56" y="155" class="mono" font-size="11.5" fill="#94a3b8">Rich HTML · Native Widgets</text>
+    <text x="56" y="174" class="mono" font-size="11.5" fill="#94a3b8">Approval Buttons · Commands</text>
+  </g>
+
+  <!-- Card 2: Portable Runtime -->
+  <g>
+    <rect x="446" y="76" width="316" height="116" rx="14" fill="#0f172a" stroke="#a78bfa" stroke-opacity="0.55" stroke-width="1.5"/>
+    <rect x="462" y="90" width="102" height="20" rx="10" fill="#3b0764"/>
+    <text x="513" y="104" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#d8b4fe">02 · RUNTIME</text>
+    <text x="462" y="132" class="sans" font-size="17" font-weight="700" fill="#f8fafc">Zero-Build Node + SQLite</text>
+    <text x="462" y="155" class="mono" font-size="11.5" fill="#94a3b8">WAL DB · 90-Day Auto-Retention</text>
+    <text x="462" y="174" class="mono" font-size="11.5" fill="#94a3b8">cPanel Passenger / VPS / Docker</text>
+  </g>
+
+  <!-- Card 3: Security & Policy Gate -->
+  <g>
+    <rect x="872" y="76" width="288" height="116" rx="14" fill="#0f172a" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.5"/>
+    <rect x="888" y="90" width="112" height="20" rx="10" fill="#064e3b"/>
+    <text x="944" y="104" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6ee7b7">03 · POLICY GATE</text>
+    <text x="888" y="132" class="sans" font-size="17" font-weight="700" fill="#f8fafc">Access &amp; Security Layer</text>
+    <text x="888" y="155" class="mono" font-size="11.5" fill="#94a3b8">Fail-Closed Channel Ownership</text>
+    <text x="888" y="174" class="mono" font-size="11.5" fill="#94a3b8">24h Token Cap · Secret Scrubber</text>
+  </g>
+
+  <!-- ROW 2: CORE AGENT ENGINE HUB -->
+  <g>
+    <rect class="pulse-hub" x="150" y="238" width="900" height="104" rx="16" fill="url(#coreGrad)" stroke="url(#coreStroke)" stroke-width="2" filter="url(#softGlow)"/>
+    <text x="600" y="266" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#e2e8f0" letter-spacing="2">04 · AUTONOMOUS AGENT REASONING CORE (OpenAI · Anthropic · Gemini · OpenRouter · Local)</text>
+
+    <!-- 3 Inner Engine Chips -->
+    <g>
+      <rect x="176" y="282" width="268" height="44" rx="10" fill="#0b1124" fill-opacity="0.92" stroke="#22d3ee" stroke-opacity="0.5"/>
+      <text x="310" y="301" text-anchor="middle" class="sans" font-size="13.5" font-weight="700" fill="#67e8f9">5-Tier Context Detector</text>
+      <text x="310" y="317" text-anchor="middle" class="mono" font-size="10.5" fill="#94a3b8">src/lib/model-context.js</text>
+    </g>
+    <g>
+      <rect x="466" y="282" width="268" height="44" rx="10" fill="#0b1124" fill-opacity="0.92" stroke="#a78bfa" stroke-opacity="0.5"/>
+      <text x="600" y="301" text-anchor="middle" class="sans" font-size="13.5" font-weight="700" fill="#c4b5fd">3-Stage Smart Compactor</text>
+      <text x="600" y="317" text-anchor="middle" class="mono" font-size="10.5" fill="#94a3b8">src/lib/compact.js · pin-safe</text>
+    </g>
+    <g>
+      <rect x="756" y="282" width="268" height="44" rx="10" fill="#0b1124" fill-opacity="0.92" stroke="#34d399" stroke-opacity="0.5"/>
+      <text x="890" y="301" text-anchor="middle" class="sans" font-size="13.5" font-weight="700" fill="#6ee7b7">Hourly Token Telemetry</text>
+      <text x="890" y="317" text-anchor="middle" class="mono" font-size="10.5" fill="#94a3b8">src/lib/tokens.js · USD &amp; Cache</text>
+    </g>
+  </g>
+
+  <!-- ROW 3: EXECUTION SWARM (4 CARDS) -->
+  <g>
+    <rect x="40" y="372" width="252" height="82" rx="12" fill="#0f172a" stroke="#22d3ee" stroke-opacity="0.45" stroke-width="1.3"/>
+    <text x="58" y="399" class="sans" font-size="15" font-weight="700" fill="#f8fafc">60+ Built-in Tools</text>
+    <text x="58" y="421" class="mono" font-size="11" fill="#94a3b8">Shell · FS · Git · Cron · HTTP</text>
+    <text x="58" y="439" class="mono" font-size="11" fill="#67e8f9">20 Search Engines (17 Keyless)</text>
+  </g>
+
+  <g>
+    <rect x="329" y="372" width="252" height="82" rx="12" fill="#0f172a" stroke="#a78bfa" stroke-opacity="0.45" stroke-width="1.3"/>
+    <text x="347" y="399" class="sans" font-size="15" font-weight="700" fill="#f8fafc">MCP + OAuth 2.0</text>
+    <text x="347" y="421" class="mono" font-size="11" fill="#94a3b8">PKCE · DCR · Self-Connect</text>
+    <text x="347" y="439" class="mono" font-size="11" fill="#c4b5fd">Human Permission Approval Gate</text>
+  </g>
+
+  <g>
+    <rect x="618" y="372" width="252" height="82" rx="12" fill="#0f172a" stroke="#34d399" stroke-opacity="0.45" stroke-width="1.3"/>
+    <text x="636" y="399" class="sans" font-size="15" font-weight="700" fill="#f8fafc">QuickJS WASM Sandbox</text>
+    <text x="636" y="421" class="mono" font-size="11" fill="#94a3b8">Isolated JS Code Execution</text>
+    <text x="636" y="439" class="mono" font-size="11" fill="#6ee7b7">CPU &amp; Memory Guardrails</text>
+  </g>
+
+  <g>
+    <rect x="907" y="372" width="253" height="82" rx="12" fill="#0f172a" stroke="#f59e0b" stroke-opacity="0.45" stroke-width="1.3"/>
+    <text x="925" y="399" class="sans" font-size="15" font-weight="700" fill="#f8fafc">Power-User Suite</text>
+    <text x="925" y="421" class="mono" font-size="11" fill="#94a3b8">/mode · /export · /undo · /pin</text>
+    <text x="925" y="439" class="mono" font-size="11" fill="#fcd34d">29 Playbooks · /doctor Audit</text>
+  </g>
+</svg>

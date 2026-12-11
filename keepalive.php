@@ -16,7 +16,7 @@
 // $OVERRIDE_HOST = 'your-site.com';     // e.g. fata.cam
 // $OVERRIDE_PATH = '/jinx-harness';       // folder of index.cgi
 
-$BASE = dirname(__DIR__);
+$BASE = __DIR__;
 $PORT = (int) @trim(@file_get_contents($BASE . '/portable/data/port.txt'));
 if ($PORT < 1024) $PORT = 41888;
 

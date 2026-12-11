@@ -30,7 +30,7 @@ function envPath(k, d) { const v = process.env[k]; return v && String(v).trim() 
 const PENDING_FILE = envPath('JINX_MCP_OAUTH_PENDING', path.join(DATA_DIR, 'mcp-oauth-pending.json'));
 const TOKENS_FILE = envPath('JINX_MCP_TOKENS', path.join(DATA_DIR, 'mcp-tokens.json'));
 const FLOW_TTL_MS = 15 * 60_000;
-const USER_AGENT = 'jinx-harness/2.1.1 (MCP OAuth; +https://github.com/SirBNL/jinx-harness)';
+const USER_AGENT = 'jinx-harness/2.1.0 (MCP OAuth; +https://github.com/SirBNL/jinx-harness)';
 
 function log(line) { try { console.log('[jinx-mcp-oauth] ' + line); } catch { /* CGI */ } }
 function clip(s, n) { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n) + '…' : s; }
@@ -112,7 +112,7 @@ async function discover(serverUrl) {
     const res = await fetch(serverUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', 'User-Agent': USER_AGENT },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'jinx-harness', version: '2.1.1' } } }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'jinx-harness', version: '2.1.0' } } }),
       signal: AbortSignal.timeout(10_000),
     });
     if (res.status !== 401 && res.status !== 403) {

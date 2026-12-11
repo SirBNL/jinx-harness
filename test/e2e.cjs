@@ -154,7 +154,7 @@ function ctrl(mock, obj) {
   const bootLog = [];
   const agent = spawn(process.execPath, [path.join(FIX, 'app.js')], {
     cwd: FIX,
-    env: { ...process.env, JINX_FORCE_FETCH_SHIM: '0', HOME: FIX },
+    env: (() => { const _e = { ...process.env, JINX_FORCE_FETCH_SHIM: '0', HOME: FIX }; delete _e.PORT; return _e; })(),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   agent.stdout.on('data', (c) => { bootLog.push(String(c)); });

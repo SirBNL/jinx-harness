@@ -97,10 +97,10 @@ const guestCtx = { admin: false, chat: { id: 8, type: 'private' }, user: { id: 8
   // ── A. repairToolHistory (extracted from the patched bundle) ──────────────
   {
     const bundle = fs.readFileSync(path.join(ROOT, 'dist', 'portable.cjs'), 'utf8');
-    const m = bundle.match(/var repairToolHistory = function \(list\) \{[\s\S]*?\n\};/);
+    const m = bundle.match(/(?:var\s+)?repairToolHistory\s*=\s*function\s*\(list\)\s*\{[\s\S]*?\n\s*\};/);
     T('A: repairToolHistory present in patched bundle', !!m, m ? '' : 'not found — was patch_engine_v21.py run?');
     if (m) {
-      const repair = eval('(' + m[0].replace(/^var repairToolHistory = /, '').replace(/;$/, '') + ')');
+      const repair = eval('(' + m[0].replace(/^(?:var\s+)?repairToolHistory\s*=\s*/, '').replace(/;$/, '') + ')');
       eq(repair([{ role: 'system', content: 's' }, { role: 'user', content: 'hi' }]).length, 2, 'A: clean history untouched');
       eq(repair([{ role: 'system', content: 's' }, { role: 'tool', tool_call_id: 'x1', content: 'orphan' }, { role: 'user', content: 'hi' }]).length, 2, 'A: leading orphan tool dropped');
       const fixed = repair([

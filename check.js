@@ -47,7 +47,7 @@ function envMap() {
 
 async function main() {
   const env = envMap();
-  console.log('\n🩺 Jinx Harness v2.1.1 — pre-flight self-test\n' + '─'.repeat(52));
+  console.log('\n🩺 Jinx Harness v2.1.0 — pre-flight self-test\n' + '─'.repeat(52));
 
   // 1. Node
   const v = process.versions.node;
