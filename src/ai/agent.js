@@ -13,7 +13,7 @@ import {
   isBookkeepingTurn,
   stripLeakedToolTail
 } from "./guard.js";
-import { buildSystemPrompt, statusText } from "./prompts.js";
+import { buildSystemPrompt, isSocialTurn, statusText } from "./prompts.js";
 import { __JINX_V9__ } from "../core/cortex-v9.js";
 import { getUserPrefs, stylePromptDirective } from "../core/prefs.js";
 import { analyzeContextBudget, isContextOverflow, smartCompactTranscript } from "../lib/compact.js";
@@ -215,7 +215,9 @@ async function runAgent(env, req) {
   }
   const userPrefs = !resume && req.user?.id ? await getUserPrefs(env, req.user.id).catch(() => null) : null;
   const userStyleDirective = userPrefs ? stylePromptDirective(userPrefs) : "";
+  const social = isSocialTurn(env, req);
   const system = resume ? "" : buildSystemPrompt(env, {
+    social,
     user: req.user,
     chat: req.chat,
     // v3: guests get their OWN small memory (scope 'guest', keyed by person, never
@@ -226,13 +228,13 @@ async function runAgent(env, req) {
     settings: cfg,
     hasBrowser,
     userStyleDirective,
-    bindings: Array.from((await slotBindings(env)).values()),
+    bindings: social ? [] : Array.from((await slotBindings(env)).values()),
     // v8.5 — show the model WHICH emoji carry premium versions, so it can
     // deliberately pick them (the fix for "can't use premium emoji right").
-    premiumAlts: cfg.premium.custom_emoji ? Array.from((await premiumMap(env)).keys()).slice(0, 40) : [],
-    skillCatalog: await catalogLines(env).catch(() => []),
-    knowledgeDocs: req.source === "guest" ? [] : await buildAmbientArchiveSummary(env, { chatId: req.chat.id, userId: req.user?.id ?? null, limit: 8 }).catch(() => []),
-    toolGroups: Object.entries(cfg.tools).filter(([, on]) => on).map(([name]) => name)
+    premiumAlts: !social && cfg.premium.custom_emoji ? Array.from((await premiumMap(env)).keys()).slice(0, 40) : [],
+    skillCatalog: social ? [] : await catalogLines(env).catch(() => []),
+    knowledgeDocs: social || req.source === "guest" ? [] : await buildAmbientArchiveSummary(env, { chatId: req.chat.id, userId: req.user?.id ?? null, limit: 8 }).catch(() => []),
+    toolGroups: social ? [] : Object.entries(cfg.tools).filter(([, on]) => on).map(([name]) => name)
   });
   const bgPromptTurn = req.source === "autonomous" || req.source === "mission"
     ? "[Proactive 24/7 wake-up] Evaluate the trigger or mission goal using tools as needed. If nothing warrants interrupting the user right now, reply with EXACTLY: [[SILENT]]"
@@ -403,7 +405,7 @@ async function runAgent(env, req) {
       { force: true }
     );
   }
-  const specs = enabledToolSpecs(cfg, hasBrowser);
+  const specs = social ? [] : enabledToolSpecs(cfg, hasBrowser);
   ctx.allowedTools = new Set(specs.map((s) => s.function.name));
   const maxIter = Math.min(80, req.maxIterationsOverride ?? cfg.agent.max_iterations);
   let iterations = resume?.iterations ?? 0;

@@ -3,8 +3,8 @@
 
 import { ConfigError, redactObject } from "./errors.js";
 
-const RUNTIME_VERSION = "2.5.0";
-const ENGINE_VERSION = "9.6.0-oss";
+const RUNTIME_VERSION = "2.5.1";
+const ENGINE_VERSION = "9.6.1-oss";
 
 const PORTABLE_DEFAULTS = Object.freeze({
   TIMEZONE: "Asia/Tehran",
@@ -21,6 +21,7 @@ const PORTABLE_DEFAULTS = Object.freeze({
 
 const PASSTHROUGH_KEYS = Object.freeze([
   "BOT_TOKEN",
+  "JINX_TOOL_ROUTING",
   "JINX_API_KEY",
   "ADMIN_ID",
   "JINX_BASE_URL",

@@ -3,6 +3,10 @@
 import quickjs_default from "./quickjs.wasm";
 import { newQuickJSWASMModuleFromVariant, newVariant, src_default } from "../vendor/quickjs-emscripten.js";
 
+let wasmLoader;
+function setQuickJsLoader(loader) {
+  wasmLoader = loader;
+}
 function setQuickJsModuleForTests(m) {
   testModuleOverride = m;
 }
@@ -100,7 +104,7 @@ var cloudflareVariant = newVariant(src_default, {
   // fetching wasm from URLs does not work inside Cloudflare Workers.
   // (In Node unit tests, tests/quickjs.test.mjs injects a compiled module via
   // setQuickJsModuleForTests() — bundlers turn the .wasm import into a path.)
-  wasmModule: () => Promise.resolve(testModuleOverride ?? quickjs_default)
+  wasmModule: () => Promise.resolve(testModuleOverride ?? wasmLoader?.() ?? quickjs_default)
 });
 var testModuleOverride = null;
 var modulePromise = null;
@@ -116,5 +120,6 @@ export {
   QuickJsError,
   QuickJsLoadError,
   execQuickJs,
+  setQuickJsLoader,
   setQuickJsModuleForTests
 };

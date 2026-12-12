@@ -6,7 +6,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/release-v2.5.0-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v2.5.1-f59e0b?style=flat-square)](CHANGELOG.md)
 [![Node](https://img.shields.io/badge/node-20%2B-10b981?style=flat-square)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
@@ -24,6 +24,22 @@
 </div>
 
 **Jinx Harness** is a self-hosted 24/7 autonomous Telegram AI agent runtime compiled into a single portable Node.js bundle (`dist/portable.cjs`). It pairs any OpenAI-compatible, Anthropic, Gemini, OpenRouter, or local model with **32 engineered skill playbooks**, an **official GitHub skill installer**, an **IDE-grade coding workspace** inside QuickJS WebAssembly, **zero-token watchers & webhooks**, **remote MCP servers with OAuth 2.0**, **adaptive context compaction**, and **per-user hourly token telemetry** — built to run smoothly on $3 cPanel shared hosting without Docker, Redis, Postgres, or `npm install`.
+
+## Shared hosting in v2.5.1
+
+A fresh private chat that starts with **«سلام»** now sends a **4,470-byte** model request. The full request was **99,502 bytes**. Smart routing recognizes common Persian and English greetings. Attachments, ambiguous requests and resumed tasks keep the full toolset.
+
+![A private greeting sends 95.5% fewer bytes in smart mode](assets/shared-performance.svg)
+
+| Local operation | v2.5.0 | v2.5.1 | Speedup |
+|---|---:|---:|---:|
+| Check 100 duplicates at the end of a 500-message queue | 156.25 ms | 1.28 ms | **122×** |
+| Read one SQLite key 10,000 times | 106.58 ms | 33.30 ms | **3.2×** |
+| Estimate the same transcript and 91 tool schemas 500 times | 366.49 ms | 1.47 ms | **249×** |
+
+Median of five warm runs on Node.js 24 with in-memory SQLite and 1 KiB message bodies. The request size comparison used mock APIs on Node.js 20 and 24. These measurements cover local operations only. Live model response times depend on the provider and network.
+
+[Download the prebuilt ZIP](https://github.com/SirBNL/jinx-harness/releases/tag/v2.5.1) · [Upgrade notes](CHANGELOG.md) · Set `JINX_TOOL_ROUTING=full` to disable smart routing.
 
 ---
 

@@ -27,7 +27,7 @@ function run(name, cmd, { timeoutMs = 180_000 } = {}) {
   return ok;
 }
 
-console.log('🧪 Jinx Harness v2.5.0 — full test suite\n' + '═'.repeat(56));
+console.log('🧪 Jinx Harness v2.5.1 — full test suite\n' + '═'.repeat(56));
 
 // 1. static syntax checks
 const files = ['app.js', 'check.js', 'gateway.cjs', 'mcp-bridge.cjs', 'mcp-oauth.cjs', 'setup-server.cjs', 'fetch-shim.cjs',
@@ -127,6 +127,9 @@ for (const line of (sections[sections.length - 1].out || '').split('\n')) {
   if (/^[ ✓✗]|✅|❌|─{10,}/.test(line)) console.log(line.replace(/\u001b\[[0-9;]*m/g, ''));
 }
 
+const sharedOk = run('shared hosting', ['test/unit-shared.mjs']);
+console.log(sections.at(-1).out);
+
 // 4. E2E
 console.log('\n── end-to-end (Telegram → agent → MCP → answer → OAuth connect) ' + '─'.repeat(4));
 const e2eOk = run('e2e', ['test/e2e.cjs'], { timeoutMs: 360_000 });
@@ -143,13 +146,14 @@ for (const line of (sections[sections.length - 1].out || '').split('\n')) {
 
 // report
 console.log('\n' + '═'.repeat(56));
+console.log('  shared … ' + (sharedOk ? '✓' : '✗'));
 console.log('  static … ' + (sections[0].ok ? '✓' : '✗'));
 console.log('  unit  … ' + (unitOk ? '✓ (38 checks)' : '✗'));
 console.log('  v2.1  … ' + (unit21Ok ? '✓ (43 checks)' : '✗'));
 console.log('  sec   … ' + (unitSecOk ? '✓ (44 checks)' : '✗'));
 console.log('  tok   … ' + (unitTokOk ? '✓ (17 checks)' : '✗'));
 console.log('  v2.3  … ' + (unitV23Ok ? '✓ (11 checks)' : '✗'));
-console.log('  v2.4  … ' + (unitV24Ok ? '✓ (15 checks)' : '✗'));
+console.log('  v2.4  … ' + (unitV24Ok ? '✓ (17 checks)' : '✗'));
 console.log('  v2.5  … ' + (unitV25Ok ? '✓ (20 checks)' : '✗'));
 console.log('  guard … ' + (unitGuardOk ? '✓ (15 checks)' : '✗'));
 console.log('  kb    … ' + (unitKbOk ? '✓ (8 checks)' : '✗'));
@@ -160,5 +164,5 @@ if (failed) {
   console.log('❌ failing sections: ' + sections.filter((s) => !s.ok).map((s) => s.name).join(', '));
   process.exitCode = 1;
 } else {
-  console.log('✅ Jinx Harness v2.5.0 — all 12 test layers green');
+  console.log('✅ Jinx Harness v2.5.1 — all 13 test layers green');
 }

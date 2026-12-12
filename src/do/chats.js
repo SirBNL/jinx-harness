@@ -41,13 +41,9 @@ var JinxChat = class {
     const key = `q:${String(id).padStart(14, "0")}`;
     const seen = await this.state.storage.get("seen") || [];
     if (seen.includes(id)) return;
-    const queued = await this.state.storage.list({ prefix: "q:" });
-    for (const v of queued.values()) {
-      if (v?.update_id === id) {
-        await this.state.storage.setAlarm(Date.now()).catch(() => {
-        });
-        return;
-      }
+    if (await this.state.storage.get(key)) {
+      await this.state.storage.setAlarm(Date.now());
+      return;
     }
     if (update.callback_query && /^x:(appr|mode|dm):/.test(String(update.callback_query.data || ""))) {
       this.handle(update).catch((e) => console.error("chat do sec callback failed", e));
@@ -83,9 +79,9 @@ var JinxChat = class {
     return await serialize2(this.env, update, resume);
   }
   async drainOne() {
-    const items = await this.state.storage.list({ prefix: "q:" });
+    const items = await this.state.storage.list({ prefix: "q:", limit: 1 });
     if (!items.size) return;
-    const [key, value] = [...items.entries()][0];
+    const [key, value] = items.entries().next().value;
     const update = value;
     const uid2 = Number(update.update_id) || 0;
     const ckptKey = `ckpt:${uid2}`;
@@ -125,6 +121,7 @@ var JinxChat = class {
           });
           await this.state.storage.delete(key);
           await this.markSeen(uid2);
+          await this.state.storage.setAlarm(Date.now());
           return;
         }
       }
@@ -135,7 +132,7 @@ var JinxChat = class {
     });
     await this.state.storage.delete(key);
     await this.markSeen(uid2);
-    const rest = await this.state.storage.list({ prefix: "q:" });
+    const rest = await this.state.storage.list({ prefix: "q:", limit: 1 });
     if (rest.size) await this.state.storage.setAlarm(Date.now());
   }
   async markSeen(id) {

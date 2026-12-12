@@ -18,7 +18,7 @@ import { getAutonomousOverview, ingestWebhook, verifyHeartbeatToken } from "../l
 import { kickEngine } from "../lib/kick.js";
 import { chatIdOf, serialize } from "../lib/serialize.js";
 import { JinxSec } from "../security/jinx-sec.js";
-import { setQuickJsModuleForTests } from "../tools/quickjs.js";
+import { setQuickJsLoader } from "../tools/quickjs.js";
 import quickjs_default from "../tools/quickjs.wasm";
 
 var VERSION = ENGINE_VERSION;
@@ -46,7 +46,7 @@ async function main() {
   installSingleInstance(dbPath);
   installMaxLife(cfg.PORTABLE_MAX_LIFE_MS);
   const db = await openDatabase(dbPath);
-  console.log(`[portable] database (${db.engine}, WAL) \u2192 ${dbPath}`);
+  console.log(`[portable] database (${db.engine}) \u2192 ${dbPath}`);
   applyMigrations(db, MIGRATIONS);
   try { JinxSec.applyMigrations(db); } catch (e) { console.error("[jinx-sec] migrations failed:", e && e.message ? e.message : e); }
   try { JinxSec.applyMigrationsV3(db); } catch (e) { console.error("[jinx-sec] v3 migrations failed:", e && e.message ? e.message : e); }
@@ -65,13 +65,7 @@ async function main() {
   );
   env.ENGINE = nsEngine;
   env.CHAT_WORKER = nsChat;
-  try {
-    const WasmModule = WebAssembly.Module;
-    setQuickJsModuleForTests(new WasmModule(readAssetBytes(quickjs_default)));
-    console.log("[portable] QuickJS/WASM loaded \u2014 run_js uses the real engine");
-  } catch (e) {
-    console.warn("[portable] QuickJS/WASM unavailable \u2014 run_js falls back to the interpreter:", e);
-  }
+  setQuickJsLoader(() => WebAssembly.compile(readAssetBytes(quickjs_default)));
   durable.boot();
   kickEngine(env);
   const backups = installBackups(db, dbPath, intEnv(cfg.JINX_BACKUP_KEEP, 7, { min: 1, max: 90 }));

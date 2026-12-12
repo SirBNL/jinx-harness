@@ -69,7 +69,8 @@ function verifyHeartbeatToken(env, given) {
  */
 async function ensureAutonomousSchema(env) {
   if (!env?.DB) return;
-  if (_schemaEnsuredDb === env.DB) return;
+  const identity = env.DB.schemaIdentity ?? env.DB;
+  if (_schemaEnsuredDb === identity) return;
   const statements = [
     `CREATE TABLE IF NOT EXISTS watchers (
       id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, chat_id INTEGER NOT NULL,
@@ -120,7 +121,7 @@ async function ensureAutonomousSchema(env) {
   for (const sql of statements) {
     await env.DB.prepare(sql).run().catch(() => {});
   }
-  _schemaEnsuredDb = env.DB;
+  _schemaEnsuredDb = identity;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -826,25 +827,50 @@ async function checkWatcher(env, watcher, { fetcher = safeFetch } = {}) {
     };
   }
 
-  // Fetch for url / rss / json
+  // Only content-diff sensors can skip processing unchanged bodies. JSON
+  // conditions may need to fire repeatedly even on an identical response.
+  const conditional = (watcher.kind === "url" || watcher.kind === "rss") &&
+    !Object.keys(headers).some(k => /^if-(none-match|modified-since)$/i.test(k));
+  const previous = conditional && watcher.last_hash && cfg.httpValidator;
+  if (previous?.etag) headers["If-None-Match"] = previous.etag;
+  else if (previous?.modified) headers["If-Modified-Since"] = previous.modified;
   const res = await fetcher(watcher.target_url, {
     method: "GET",
     headers,
     signal: AbortSignal.timeout(timeoutMs),
     maxBytes: MAX_SENSOR_BODY_BYTES
   });
+  if (res.status === 304 && (previous?.etag || previous?.modified)) {
+    await res.body?.cancel();
+    return {
+      ok: true, triggered: false, newHash: watcher.last_hash,
+      newValue: watcher.last_value, nextConfig: cfg
+    };
+  }
   if (!res.ok) {
     try { await res.body?.cancel(); } catch {}
     throw new Error(`HTTP ${res.status} from ${watcher.target_url}`);
   }
-  const { text: bodyText } = await readCappedText(res, MAX_SENSOR_BODY_BYTES);
+  const { text: bodyText, truncated } = await readCappedText(res, MAX_SENSOR_BODY_BYTES);
+  if (conditional) {
+    delete cfg.httpValidator;
+    // Never replay validators from a redirect target to the original URL.
+    if (!truncated && (!res.url || res.url === new URL(watcher.target_url).href)) {
+      const etag = res.headers?.get?.("etag");
+      const modified = res.headers?.get?.("last-modified");
+      if (etag && etag.length <= 512) cfg.httpValidator = { etag };
+      else if (modified && modified.length <= 128) cfg.httpValidator = { modified };
+    }
+  }
 
   if (watcher.kind === "rss") {
     const items = parseFeedItems(bodyText);
-    const seen = new Set(Array.isArray(cfg.seenGuids) ? cfg.seenGuids : []);
+    // Bound persisted state even for feeds with long tracking URLs as GUIDs.
+    const guidKey = id => JSON.stringify(id).length > 128 ? "sha256:" + sha256Hex(id) : id;
+    const seen = new Set((Array.isArray(cfg.seenGuids) ? cfg.seenGuids : []).map(guidKey));
     const isFirstBaseline = !watcher.last_hash && seen.size === 0;
-    const freshItems = isFirstBaseline ? [] : items.filter((it) => !seen.has(it.guid));
-    const nextSeen = [...items.map((i) => i.guid), ...seen].filter((v, idx, arr) => arr.indexOf(v) === idx).slice(0, 80);
+    const freshItems = isFirstBaseline ? [] : items.filter((it) => !seen.has(guidKey(it.guid)));
+    const nextSeen = [...new Set([...items.map((i) => guidKey(i.guid)), ...seen])].slice(0, 80);
     const topHash = sha256Hex(items.slice(0, 10).map((i) => i.guid).join("|"));
     return {
       ok: true,
@@ -1304,7 +1330,7 @@ async function autonomousTick(env, opts = {}) {
   const budgetMs = Math.max(3000, Math.min(25000, Number(opts.budgetMs) || 14000));
   const maxWatchers = Math.max(1, Math.min(20, Number(opts.maxWatchers) || 8));
   const maxEvents = Math.max(1, Math.min(5, Number(opts.maxEvents) || 2));
-  const maxMissions = Math.max(0, Math.min(3, Number(opts.maxMissions) ?? 1));
+  const maxMissions = Math.max(0, Math.min(3, Number(opts.maxMissions ?? 1)));
   const fetcher = opts.fetcher || safeFetch;
   const agentRunner = opts.agentRunner || defaultAgentRunner;
 
@@ -1330,20 +1356,17 @@ async function autonomousTick(env, opts = {}) {
      ORDER BY next_check_at ASC LIMIT ?`
   ).bind(t0, t0, maxWatchers).all().catch(() => ({ results: [] }));
 
-  const claimed = [];
-  for (const w of dueWatchers.results || []) {
-    const nextAt = t0 + Math.max(MIN_WATCHER_INTERVAL_SEC, Number(w.interval_sec) || 300);
-    const claim = await env.DB.prepare(
-      "UPDATE watchers SET next_check_at = ?, last_checked_at = ? WHERE id = ? AND enabled = 1 AND next_check_at <= ?"
-    ).bind(nextAt, t0, w.id, t0).run();
-    if (claim.meta?.changes) claimed.push(w);
-  }
-
-  // Run sensor checks in small concurrency batches of 4
-  for (let i = 0; i < claimed.length; i += 4) {
+  // Claim only a batch we can start. Later batches stay due if time runs out.
+  const due = dueWatchers.results || [];
+  for (let i = 0; i < due.length; i += 4) {
     if (Date.now() - startedMs > budgetMs * 0.55) break;
-    const batch = claimed.slice(i, i + 4);
-    await Promise.all(batch.map(async (w) => {
+    await Promise.all(due.slice(i, i + 4).map(async (w) => {
+      const checkedAt = now();
+      const nextAt = checkedAt + Math.max(MIN_WATCHER_INTERVAL_SEC, Number(w.interval_sec) || 300);
+      const claim = await env.DB.prepare(
+        "UPDATE watchers SET next_check_at = ?, last_checked_at = ? WHERE id = ? AND enabled = 1 AND next_check_at <= ? AND backoff_until <= ?"
+      ).bind(nextAt, checkedAt, w.id, t0, t0).run();
+      if (!claim.meta?.changes) return;
       stats.watchersChecked++;
       try {
         const res = await checkWatcher(env, w, { fetcher });
@@ -1358,7 +1381,7 @@ async function autonomousTick(env, opts = {}) {
         ).bind(
           res.newHash || w.last_hash,
           truncate(res.newValue ?? "", 1000),
-          JSON.stringify(res.nextConfig || {}).slice(0, 16000),
+          JSON.stringify(res.nextConfig || {}),
           res.triggered ? 1 : 0,
           tNow,
           res.triggered ? 1 : 0,

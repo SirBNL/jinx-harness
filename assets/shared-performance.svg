@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="316" viewBox="0 0 1120 316" role="img" aria-labelledby="title desc">
+  <title id="title">Jinx Harness 2.5.1 · Shared hosting</title>
+  <desc id="desc">A private greeting request dropped from 99,502 bytes in full mode to 4,470 in smart mode. Local tests with simulated APIs.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".6"><stop stop-color="#0b1322"/><stop offset="1" stop-color="#102f36"/></linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.1" fill="#99ffe6" opacity=".14"/></pattern>
+    <style>
+      text{font-family:Arial,sans-serif;fill:#edf8ff}
+      .micro{font:bold 16px monospace;letter-spacing:2px;fill:#73f4d0}
+      .label{font:18px monospace;fill:#c7d7e8}
+      .heading{font-weight:700;font-size:34px;letter-spacing:-.7px}
+      .track{fill:#294250}
+      .accent{fill:#73f4d0}
+      .num{font-weight:700;font-size:84px;letter-spacing:-4px}
+    </style>
+  </defs>
+  <rect width="1120" height="316" rx="24" fill="url(#bg)"/>
+  <rect width="1120" height="316" rx="24" fill="url(#grid)"/>
+  <path d="M383 40V276" stroke="#315361"/>
+  <text x="42" y="58" class="micro">JINX  /  2.5.1</text>
+  <text x="38" y="163" class="num accent">95.5%</text>
+  <text x="42" y="199" font-size="24" font-weight="bold">smaller request</text>
+  <text x="42" y="267" class="label">Private greeting · FA</text>
+  <text x="427" y="62" class="heading">A lighter hello</text>
+  <text x="427" y="113" class="label">Full · 91 tools</text>
+  <text x="1076" y="113" text-anchor="end" class="label">99,502 B</text>
+  <rect x="427" y="128" width="649" height="14" rx="7" fill="#ffb951"/>
+  <text x="427" y="188" class="label">Smart · 0 tools</text>
+  <text x="1076" y="188" text-anchor="end" class="label">4,470 B</text>
+  <rect x="427" y="203" width="649" height="14" rx="7" class="track"/>
+  <rect x="427" y="203" width="29.16" height="14" rx="7" class="accent"/>
+  <text x="427" y="267" class="label">Local test · Mock APIs · Node.js 20 and 24</text>
+</svg>
