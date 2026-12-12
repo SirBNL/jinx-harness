@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.5.1 — Shared hosting improvements
+
+Private greetings in Persian and English now use a shorter prompt and skip tool schemas. In a local mock API test with a fresh chat and «سلام», the request body dropped from 99,502 bytes in full mode to 4,470 bytes in smart mode. Use `JINX_TOOL_ROUTING=full` to restore the previous behavior.
+
+- Reuse SQLite statements and token estimates. Compile QuickJS on first use.
+- Recover queued chats on restart and retry failed Telegram ingestion.
+- Leave unstarted watchers due and reuse HTTP validators for URL and RSS checks.
+- Fix sql.js startup and persist snapshots with atomic replacement.
+
+**Install** the attached `jinx-harness-v2.5.1-shared.zip` for prebuilt files and the sql.js fallback. Node.js 24 is recommended. Back up the entire installation before upgrading, including `portable/.env` and `portable/data/`. Stop the previous process before switching versions.
+
+Local results depend on workload and hardware. Model latency and live cPanel performance were not measured.
+
 ## v2.5.0 — "Principal Skill Library, Official GitHub Skill Installer & IDE-Grade Coding Engine" (2026-12-11)
 
 ### Added & Re-Engineered

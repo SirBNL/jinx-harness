@@ -132,9 +132,11 @@ console.log('[jinx-harness] MCP: JINX_MCP_SERVERS / portable/mcp.json — or jus
 // keep the native fetch untouched.
 try {
   const shim = require('./fetch-shim.cjs');
-  if (shim.wasmBroken() || process.env.JINX_FORCE_FETCH_SHIM === '1') {
+  const wasmUnavailable = shim.wasmBroken();
+  if (wasmUnavailable) globalThis.__JINX_WASM_UNAVAILABLE__ = true;
+  if (wasmUnavailable || process.env.JINX_FORCE_FETCH_SHIM === '1') {
     globalThis.fetch = shim.fetch;
-    console.log('[jinx-harness] pure-JS fetch shim installed ✓' + (shim.wasmBroken() ? ' (virtual memory cap — WASM unavailable)' : ' (JINX_FORCE_FETCH_SHIM=1)'));
+    console.log('[jinx-harness] pure-JS fetch shim installed ✓' + (wasmUnavailable ? ' (virtual memory cap — WASM unavailable)' : ' (JINX_FORCE_FETCH_SHIM=1)'));
     // Node 22: creating ANY Request/Response object lazily initializes
     // llhttp-WASM inside undici; on capped hosts that init OOMs once and
     // screams as an unhandled rejection. Native fetch is never used here, so

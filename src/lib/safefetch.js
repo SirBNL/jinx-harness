@@ -79,6 +79,9 @@ async function safeFetch(rawUrl, opts = {}) {
       const ok = await dnsGuard(next.hostname).catch(() => false);
       if (!ok) throw new Error(`Blocked redirect: ${next.hostname} does not resolve to a public address`);
     }
+    // Conditional validators belong to the requested resource only.
+    headers2.delete("if-none-match");
+    headers2.delete("if-modified-since");
     if (next.origin !== origin) {
       const h = new Headers();
       for (const [k, v] of headers2.entries()) {

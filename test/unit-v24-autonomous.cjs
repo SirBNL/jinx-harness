@@ -146,6 +146,57 @@ async function check(name, fn) {
     assert.equal(agentCalls, 1);
   });
 
+  await check('Budget exhaustion keeps unstarted watchers due for the next tick', async () => {
+    const { env, sqlite } = makeTestEnv();
+    for (let i = 0; i < 6; i++) {
+      await auto.createWatcher(env, { userId: 10, chatId: 10, kind: 'url', targetUrl: 'https://example.com/' + i });
+    }
+    const original = Date.now;
+    let clock = original();
+    Date.now = () => clock;
+    try {
+      const first = await auto.autonomousTick(env, { budgetMs: 3000, fetcher: async () => {
+        clock += 500;
+        return mockResp('ok');
+      } });
+      assert.equal(first.watchersChecked, 4);
+      assert.equal(sqlite.prepare('SELECT count(*) n FROM watchers WHERE next_check_at <= ?').get(Math.floor(clock / 1000)).n, 2);
+      const next = await auto.autonomousTick(env, { fetcher: async () => mockResp('ok') });
+      assert.equal(next.watchersChecked, 2);
+    } finally { Date.now = original; sqlite.close(); }
+  });
+
+  await check('URL and RSS reuse validators on 304 and discard stale validators on 200', async () => {
+    for (const kind of ['url', 'rss']) {
+      const { env, sqlite } = makeTestEnv();
+      await auto.createWatcher(env, { userId: 10, chatId: 10, kind, targetUrl: 'https://example.com/' });
+      const body = kind === 'rss' ? '<rss><item><title>A</title><guid>' + 'x'.repeat(17000) + '</guid></item></rss>' : 'A';
+      const validator = kind === 'url' ? { etag: '"a"' } : { 'last-modified': 'Wed, 21 Oct 2015 07:28:00 GMT' };
+      const tick = async response => {
+        sqlite.exec('UPDATE watchers SET next_check_at=0');
+        let sent;
+        const stats = await auto.autonomousTick(env, { fetcher: async (_, opts) => {
+          sent = opts.headers;
+          return response;
+        } });
+        assert.equal(stats.watchersFailed, 0);
+        assert.equal(stats.watchersTriggered, 0);
+        return sent;
+      };
+      await tick(mockResp(body, { headers: validator }));
+      const state = () => ({ ...sqlite.prepare('SELECT last_hash,last_value,config_json FROM watchers').get() });
+      const baseline = state();
+      assert.ok(baseline.config_json.length < 16000);
+      const h = await tick(new Response(null, { status: 304 }));
+      assert.equal(h[kind === 'url' ? 'If-None-Match' : 'If-Modified-Since'], Object.values(validator)[0]);
+      assert.deepEqual(state(), baseline);
+      await tick(mockResp(body));
+      const reset = await tick(mockResp(body));
+      assert.ok(!reset['If-None-Match'] && !reset['If-Modified-Since']);
+      sqlite.close();
+    }
+  });
+
   await check('RSS & Atom parser detects only newly published items across polls', async () => {
     const rss1 = `<rss><channel>
       <item><guid>id-1</guid><title>Post One</title><link>https://a.test/1</link></item>
@@ -495,6 +546,15 @@ async function check(name, fn) {
 
       // 2. Seed a webhook watcher directly into the live SQLite DB and test POST /hooks/:id
       const liveDb = new DatabaseSync(dbFile);
+      const postUpdate = body => fetch(base + '/webhook', {
+        method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret }, body
+      });
+      assert.equal((await postUpdate('{')).status, 400);
+      const payload = JSON.stringify({ update_id: 555, message: { chat: { id: 42, type: 'private' }, text: 'سلام' } });
+      liveDb.exec("CREATE TRIGGER reject_test BEFORE INSERT ON do_kv WHEN NEW.k LIKE 'q:%' BEGIN SELECT RAISE(FAIL,'queue unavailable'); END");
+      assert.equal((await postUpdate(payload)).status, 500);
+      liveDb.exec("DROP TRIGGER reject_test");
+      assert.equal((await postUpdate(payload)).status, 200);
       const whId = 'w_http_live_1';
       const whSec = 'whsec_live_test_secret_999';
       const tNow = Math.floor(Date.now() / 1000);

@@ -60,6 +60,19 @@ function convParam(p) {
 async function openNodeSqlite(dbPath) {
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(dbPath);
+  // One bounded statement pool per connection. Never retain result rows.
+  const statements = new Map();
+  function prepareCached(sql) {
+    if (sql.length > 4096 || !/^\s*(SELECT|INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql)) {
+      return db.prepare(sql);
+    }
+    let stmt = statements.get(sql);
+    if (stmt) statements.delete(sql);
+    else stmt = db.prepare(sql);
+    statements.set(sql, stmt);
+    if (statements.size > 64) statements.delete(statements.keys().next().value);
+    return stmt;
+  }
   for (const pragma of [
     "PRAGMA journal_mode = WAL",
     "PRAGMA synchronous = NORMAL",
@@ -80,12 +93,13 @@ async function openNodeSqlite(dbPath) {
     },
     close() {
       try {
+        statements.clear();
         db.close();
       } catch {
       }
     },
     prepare(sql) {
-      const stmt = db.prepare(sql);
+      const stmt = prepareCached(sql);
       return {
         get: (...p) => stmt.get(...p.map(convParam)),
         all: (...p) => stmt.all(...p.map(convParam)),
@@ -103,42 +117,67 @@ async function openNodeSqlite(dbPath) {
 async function openSqlJs(dbPath) {
   let initSqlJs;
   try {
-    ({ initSqlJs } = await import("sql.js"));
+    const mod = globalThis.__JINX_WASM_UNAVAILABLE__
+      ? await import("sql.js/dist/sql-asm.js")
+      : await import("sql.js");
+    initSqlJs = mod.default ?? mod.initSqlJs;
   } catch {
     throw new Error(
       "\u0627\u06CC\u0646 \u0631\u0627\u0646\u200C\u062A\u0627\u06CC\u0645 \u0628\u0647 SQLite \u0646\u06CC\u0627\u0632 \u062F\u0627\u0631\u062F: Node \u2265 22.5 (node:sqlite \u062F\u0627\u062E\u0644\u06CC) \u06CC\u0627 \u0646\u0635\u0628 \u067E\u06A9\u06CC\u062C \u0631\u0627\u06CC\u06AF\u0627\u0646 sql.js \u0628\u0627 \xABnpm install sql.js\xBB"
     );
   }
+  // sql.js reads only the main file, never SQLite's pending journal.
+  for (const suffix of ["-wal", "-journal"]) {
+    if (fs.statSync(dbPath + suffix, { throwIfNoEntry: false })?.size) {
+      throw new Error("Open this database with native SQLite first to recover its journal");
+    }
+  }
   const SQL = await initSqlJs();
   const existed = fs.existsSync(dbPath);
   const db = existed ? new SQL.Database(fs.readFileSync(dbPath)) : new SQL.Database();
+  db.exec("PRAGMA foreign_keys = ON");
   let dirty = false;
-  const flush = () => {
-    if (!dirty) return;
-    dirty = false;
+  function snapshot(target) {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const temp = target + "." + crypto.randomUUID() + ".tmp";
     try {
-      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-      fs.writeFileSync(dbPath, Buffer.from(db.export()));
+      // export() reopens the in-memory connection and resets its pragmas.
+      const bytes = db.export();
+      db.exec("PRAGMA foreign_keys = ON");
+      fs.writeFileSync(temp, bytes, { flag: "wx", mode: 0o600 });
+      fs.renameSync(temp, target);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
+  }
+  function flush() {
+    if (!dirty) return;
+    snapshot(dbPath);
+    dirty = false;
+  }
+  function tryFlush() {
+    try {
+      flush();
     } catch (e) {
       console.error("[portable] sqlite flush failed:", e);
     }
-  };
-  const timer = setInterval(flush, 3e3);
-  if (typeof timer.unref === "function") timer.unref();
-  process.on("exit", flush);
+  }
+  const timer = setInterval(tryFlush, 3000);
+  timer.unref();
+  process.on("exit", tryFlush);
   return {
     engine: "sql.js",
-    backupTo(target) {
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, Buffer.from(db.export()));
-    },
+    backupTo: snapshot,
+    flush,
     close() {
-      try {
-        flush();
-      } catch {
-      }
+      flush();
+      clearInterval(timer);
+      process.off("exit", tryFlush);
+      db.close();
     },
     prepare(sql) {
+      // .first() and .all() also serve INSERT/UPDATE ... RETURNING.
+      const writes = /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql);
       return {
         get: (...p) => {
           const s = db.prepare(sql);
@@ -147,6 +186,7 @@ async function openSqlJs(dbPath) {
             return s.step() ? s.getAsObject() : null;
           } finally {
             s.free();
+            if (writes) dirty = true;
           }
         },
         all: (...p) => {
@@ -157,6 +197,7 @@ async function openSqlJs(dbPath) {
             while (s.step()) out.push(s.getAsObject());
           } finally {
             s.free();
+            if (writes) dirty = true;
           }
           return out;
         },
@@ -168,8 +209,10 @@ async function openSqlJs(dbPath) {
           } finally {
             s.free();
           }
-          dirty = true;
           const changes = db.getRowsModified();
+          // Ignore idle scheduler updates that matched no rows. DDL and
+          // inserts (including IGNORE on AUTOINCREMENT) can change metadata.
+          if (changes || !/^\s*(UPDATE|DELETE)\b/i.test(sql)) dirty = true;
           let lastInsertRowid = 0;
           try {
             const r = db.exec("SELECT last_insert_rowid() AS i");
@@ -190,7 +233,9 @@ async function openDatabase(dbPath) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   try {
     return await openNodeSqlite(dbPath);
-  } catch {
+  } catch (error) {
+    // A native I/O or permission failure must not switch storage engines.
+    if (error.code !== "ERR_UNKNOWN_BUILTIN_MODULE") throw error;
     return await openSqlJs(dbPath);
   }
 }
@@ -346,6 +391,9 @@ function makeD1(db) {
       return r === void 0 || r === null ? null : r;
     }
     async run() {
+      return this.runSync();
+    }
+    runSync() {
       const r = db.prepare(this.sql).run(...this.params);
       return {
         success: true,
@@ -372,12 +420,16 @@ function makeD1(db) {
     }
   }
   return {
+    // The per-run query counter wraps this object. Schema checks belong to
+    // the underlying connection and can be reused across those wrappers.
+    schemaIdentity: db,
     prepare: (sql) => new Stmt(sql, []),
     async batch(stmts) {
       db.exec("BEGIN");
       const out = [];
       try {
-        for (const s of stmts) out.push(await s.run());
+        // Yielding inside a transaction lets another request join it.
+        for (const s of stmts) out.push(s.runSync());
         db.exec("COMMIT");
         return out;
       } catch (e) {
@@ -501,8 +553,13 @@ function makeDurable(db) {
       const prev = map.get(name) || Promise.resolve();
       const run = prev.catch(() => {
       }).then(fn);
-      map.set(name, run.catch(() => {
-      }));
+      const tail = run.catch(() => {}).then(() => {
+        if (map.get(name) === tail) map.delete(name);
+        if (className === "JinxChat" && !fetchChains.has(name) && !alarmChains.has(name)) {
+          instances.delete(name);
+        }
+      });
+      map.set(name, tail);
       return run;
     }
     const nsObj = {
@@ -528,6 +585,11 @@ function makeDurable(db) {
     return nsObj;
   }
   function boot() {
+    // An alarm is consumed before running its handler. Restore outstanding
+    // chats if Passenger killed the process mid-turn, including checkpoints.
+    db.prepare(
+      "INSERT OR IGNORE INTO do_alarm (ns, at) SELECT DISTINCT ns, ? FROM do_kv WHERE ns GLOB 'JinxChat::*' AND k GLOB 'q:*'"
+    ).run(Date.now());
     for (const r of db.prepare("SELECT ns, at FROM do_alarm").all()) {
       notifyAlarm(r.ns, r.at);
     }
@@ -838,6 +900,13 @@ load();setInterval(function(){if(AUTO)load()},10000);
 async function startIngestion(opts) {
   const { env, ingest, mode = "poll", port = 8788, webhookUrl, secret } = opts;
   const admin = opts.admin || null;
+  const db = admin && admin.db;
+  async function acceptUpdate(update) {
+    const response = await ingest(update);
+    if (response instanceof Response && !response.ok) {
+      throw new Error("Chat queue returned HTTP " + response.status);
+    }
+  }
   const autonomous = opts.autonomous || null;
   const rawBase = String(opts.basePath || "").trim();
   const basePath = rawBase && rawBase !== "/" ? (rawBase.startsWith("/") ? rawBase : "/" + rawBase).replace(/\/+$/, "") : "";
@@ -1116,16 +1185,22 @@ async function startIngestion(opts) {
           return;
         }
         let body = "";
-        req.on("data", (c) => body += c);
-        req.on("end", () => {
-          res.end("ok");
-          try {
-            state.ingested++;
-            ingest(JSON.parse(body)).catch((e) => console.error("[portable] ingest failed:", e));
-          } catch (e) {
-            console.error("[portable] bad webhook body:", e);
-          }
-        });
+        req.setEncoding("utf8");
+        for await (const chunk of req) body += chunk;
+        let update;
+        try {
+          update = JSON.parse(body);
+        } catch {
+          res.statusCode = 400;
+          res.end("bad request");
+          return;
+        }
+        // Confirm only after the queue accepts the update. Telegram retries
+        // a failed HTTP request, and the per-chat queue deduplicates it.
+        await acceptUpdate(update);
+        db?.flush?.();
+        state.ingested++;
+        res.end("ok");
         return;
       }
       res.statusCode = 404;
@@ -1158,7 +1233,6 @@ async function startIngestion(opts) {
   }
   console.log("[portable] Telegram long-polling started (works behind NAT \u2014 no domain needed)");
   let offset = 0;
-  const db = admin && admin.db;
   if (db) {
     try {
       const r = db.prepare("SELECT v FROM do_kv WHERE ns = ? AND k = ?").get(OFFSET_NS, OFFSET_KEY);
@@ -1169,28 +1243,27 @@ async function startIngestion(opts) {
   if (offset > 0) {
     console.log(`[portable] polling resumes from persisted offset ${offset} \u2014 \u0631\u06CC\u200C\u0627\u0633\u062A\u0627\u0631\u062A\u060C \u067E\u06CC\u0627\u0645\u200C\u0647\u0627\u06CC \u0642\u062F\u06CC\u0645\u06CC \u0631\u0627 \u062F\u0648\u0628\u0627\u0631\u0647 \u067E\u0631\u062F\u0627\u0632\u0634 \u0646\u0645\u06CC\u200C\u06A9\u0646\u062F`);
   }
-  const persistOffset = () => {
-    if (!db) return;
-    try {
-      db.prepare("INSERT OR REPLACE INTO do_kv (ns, k, v) VALUES (?, ?, ?)").run(OFFSET_NS, OFFSET_KEY, JSON.stringify(offset));
-    } catch {
+  function persistOffset(next) {
+    if (db) {
+      db.prepare("INSERT OR REPLACE INTO do_kv (ns, k, v) VALUES (?, ?, ?)").run(OFFSET_NS, OFFSET_KEY, JSON.stringify(next));
+      db.flush?.();
     }
-  };
+    offset = next;
+  }
   let backoff = 1e3;
   let clearedConflict = false;
   let stallWarned = false;
   (async function loop() {
     for (; ; ) {
       try {
-        const hardTimeout = (ms) => new Promise((_, rej) => setTimeout(() => rej(new Error("poll hard-timeout (fetch never settled)")), ms));
+        let pollTimer;
+        const hardTimeout = new Promise((_, reject) => {
+          pollTimer = setTimeout(() => reject(new Error("poll hard-timeout (fetch never settled)")), 45000);
+        });
         const { status, json } = await Promise.race([
-          post("getUpdates", {
-            timeout: 25,
-            offset,
-            allowed_updates: ALLOWED_UPDATES
-          }, 35e3),
-          hardTimeout(45e3)
-        ]);
+          post("getUpdates", { timeout: 25, offset, allowed_updates: ALLOWED_UPDATES }, 35000),
+          hardTimeout
+        ]).finally(() => clearTimeout(pollTimer));
         state.lastPollOk = Date.now();
         if (!json.ok) {
           const desc = String(json.description || `HTTP ${status}`);
@@ -1204,15 +1277,17 @@ async function startIngestion(opts) {
         }
         backoff = 1e3;
         stallWarned = false;
-        for (const u of json.result || []) {
-          state.ingested++;
-          try {
-            await ingest(u);
-          } catch (e) {
-            console.error("[portable] ingest failed:", e);
+        // Acknowledge only the accepted prefix of the batch, even when
+        // enqueueing a subsequent update fails. Persist once per poll.
+        let next = offset;
+        try {
+          for (const u of json.result || []) {
+            await acceptUpdate(u);
+            state.ingested++;
+            next = u.update_id + 1;
           }
-          offset = u.update_id + 1;
-          persistOffset();
+        } finally {
+          if (next !== offset) persistOffset(next);
         }
       } catch (e) {
         const msg = e && e.message ? e.message : String(e);
@@ -1305,6 +1380,7 @@ export {
   makeDurable,
   onShutdown,
   openDatabase,
+  openSqlJs,
   readAssetBytes,
   startIngestion
 };

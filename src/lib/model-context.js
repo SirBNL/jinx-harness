@@ -444,6 +444,10 @@ function estimateStringTokens(text) {
   return Math.max(1, Math.ceil(tokens));
 }
 
+// Weak keys keep cached work scoped to live transcripts and registered
+// schemas. Never keep a global map of users' message strings.
+const textEstimates = new WeakMap();
+const schemaEstimates = new WeakMap();
 function estimateMessageTokens(msg) {
   if (!msg || typeof msg !== "object") return 0;
   let total = 4; // message framing overhead
@@ -451,7 +455,13 @@ function estimateMessageTokens(msg) {
 
   const c = msg.content;
   if (typeof c === "string") {
-    total += estimateStringTokens(c);
+    const cached = textEstimates.get(msg);
+    if (cached?.text === c) total += cached.tokens;
+    else {
+      const tokens = estimateStringTokens(c);
+      textEstimates.set(msg, { text: c, tokens });
+      total += tokens;
+    }
   } else if (Array.isArray(c)) {
     for (const part of c) {
       if (!part) continue;
@@ -484,7 +494,14 @@ function estimateToolsTokens(specs) {
   let total = 16;
   for (const s of specs) {
     try {
-      total += estimateStringTokens(JSON.stringify(s));
+      // Registry entries are immutable by convention. MCP refresh replaces
+      // the spec object, so a changed schema receives a fresh estimate.
+      let tokens = schemaEstimates.get(s);
+      if (tokens === undefined) {
+        tokens = estimateStringTokens(JSON.stringify(s));
+        if (s && typeof s === "object") schemaEstimates.set(s, tokens);
+      }
+      total += tokens;
     } catch {
       total += 80;
     }

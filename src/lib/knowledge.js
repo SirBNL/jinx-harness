@@ -1066,7 +1066,8 @@ function sha256Hex(input) {
 
 async function ensureKnowledgeSchema(env) {
   if (!env?.DB) throw new Error("Database not available");
-  if (SCHEMA_DONE.has(env.DB)) return { fts5: !!FTS5_STATE.get(env.DB) };
+  const identity = env.DB.schemaIdentity ?? env.DB;
+  if (SCHEMA_DONE.has(identity)) return { fts5: !!FTS5_STATE.get(identity) };
 
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS kb_documents (
@@ -1144,8 +1145,8 @@ async function ensureKnowledgeSchema(env) {
     fts5 = false;
   }
 
-  FTS5_STATE.set(env.DB, fts5);
-  SCHEMA_DONE.add(env.DB);
+  FTS5_STATE.set(identity, fts5);
+  SCHEMA_DONE.add(identity);
   return { fts5 };
 }
 

@@ -6,7 +6,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/release-v2.5.0-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v2.5.1-f59e0b?style=flat-square)](CHANGELOG.md)
 [![Node](https://img.shields.io/badge/node-20%2B-10b981?style=flat-square)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
@@ -26,6 +26,22 @@
 <div dir="rtl">
 
 **Jinx Harness** یک موتور خودمیزبان (Self-Hosted) برای اجرای Agentهای خودمختار ۲۴/۷ در تلگرام است که به‌صورت یک باندل مستقل Node.js (`dist/portable.cjs`) آماده شده. هر مدل سازگار با OpenAI، Anthropic، Gemini، OpenRouter یا مدل‌های محلی را به **۳۲ اسکیل مهندسی‌شده**، **نصب‌کننده رسمی اسکیل از گیت‌هاب**، **ورک‌اسپیس کدنویسی در سطح IDE** درون سندباکس QuickJS WebAssembly، **دیده‌بان‌ها و وب‌هوک‌های صفر-توکن**، **سرورهای MCP با OAuth 2.0**، **فشرده‌سازی هوشمند کانتکست** و **تله‌متری ساعتی توکن** متصل می‌کند — طوری که حتی روی هاست اشتراکی cPanel بدون Docker، Redis، Postgres یا `npm install` به‌سادگی اجرا می‌شود.
+
+## نسخه ۲٫۵٫۱ روی هاست اشتراکی
+
+برای «سلام» در یک گفت‌وگوی خصوصی تازه، اندازهٔ درخواست مدل از **۹۹٬۵۰۲ به ۴٬۴۷۰ بایت** رسید. مسیر سبک برای احوال‌پرسی‌های مشخص فارسی و انگلیسی فعاله. فایل، تصویر، درخواست مبهم و ادامهٔ کار به مسیر کامل می‌رن.
+
+![کاهش ۹۵٫۵ درصدی حجم درخواست احوال‌پرسی در آزمون محلی](assets/shared-performance.svg)
+
+| عملیات محلی | ۲٫۵٫۰ | ۲٫۵٫۱ | بهبود سرعت |
+|---|---:|---:|---:|
+| تشخیص ۱۰۰ پیام تکراری در صف ۵۰۰تایی | ۱۵۶٫۲۵ ms | ۱٫۲۸ ms | ۱۲۲× |
+| ۱۰ هزار خواندن یک کلید ثابت از SQLite | ۱۰۶٫۵۸ ms | ۳۳٫۳۰ ms | ۳٫۲× |
+| ۵۰۰ برآورد توکن با ۹۱ ابزار ثابت | ۳۶۶٫۴۹ ms | ۱٫۴۷ ms | ۲۴۹× |
+
+زمان‌ها میانهٔ پنج اجرا روی Node.js 24 هستن. آزمون حجم درخواست از API شبیه‌سازی‌شده استفاده کرده. سرعت پاسخ مدل واقعی اندازه‌گیری نشده.
+
+[دانلود بستهٔ آماده](https://github.com/SirBNL/jinx-harness/releases/tag/v2.5.1) · [روش آزمایش و راهنمای ارتقا](docs/SHARED-FA.md)
 
 ---
 

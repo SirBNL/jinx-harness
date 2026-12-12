@@ -60,7 +60,7 @@
     <circle cx="45" cy="21" r="5.5" fill="#f59e0b"/>
     <circle cx="64" cy="21" r="5.5" fill="#10b981"/>
     <text x="92" y="25" class="mono" font-size="12" fill="#6b7280">~/jinx-harness</text>
-    <text x="1168" y="25" text-anchor="end" class="mono" font-size="12" fill="#6b7280">v2.5.0 · MIT</text>
+    <text x="1168" y="25" text-anchor="end" class="mono" font-size="12" fill="#6b7280">v2.5.1 · MIT</text>
 
     <!-- Left Clean Editorial Stack -->
     <text x="64" y="96" class="mono" font-size="15" font-weight="600" fill="#f59e0b">$ node dist/portable.cjs</text>
