@@ -6,7 +6,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/release-v2.5.1-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v2.6.0-f59e0b?style=flat-square)](CHANGELOG.md)
 [![Node](https://img.shields.io/badge/node-20%2B-10b981?style=flat-square)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
@@ -29,7 +29,7 @@
 
 ## یادآور بدون مصرف توکن
 
-در نسخهٔ توسعه، دستور را در همان گفت‌وگویی بفرست که می‌خواهی یادآور را دریافت کنی. جینکس زمان را مستقیماً از روی دستور می‌خواند و برای ساخت و ارسال یادآور به مدل درخواست نمی‌فرستد.
+دستور را در همان گفت‌وگویی بفرست که می‌خواهی یادآور را دریافت کنی. جینکس زمان را مستقیماً از روی دستور می‌خواند و برای ساخت و ارسال یادآور به مدل درخواست نمی‌فرستد.
 
 | دستور | زمان ارسال |
 |---|---|
@@ -200,8 +200,8 @@ src/
 
 ### هاست اشتراکی (cPanel — بدون SSH)
 
-1. فایل ZIP پروژه را در پوشه دلخواه cPanel آپلود و Extract کن.
-2. در بخش **Setup Node.js App** فایل شروع را روی `app.js` بگذار. نسخهٔ ۲۴ Node.js پشتیبانی داخلی از SQLite دارد. در نسخهٔ ۲۰ برای استفاده از ZIP مخزن باید با `npm ci --omit=dev` بستهٔ sql.js را نصب کنی.
+1. [بستهٔ آمادهٔ هاست اشتراکی](https://github.com/SirBNL/jinx-harness/releases/download/v2.6.0/jinx-harness-v2.6.0-shared.zip) را در پوشهٔ برنامه روی cPanel استخراج کن.
+2. در بخش **Setup Node.js App** فایل شروع را روی `app.js` بگذار. نسخهٔ ۲۴ Node.js پشتیبانی داخلی از SQLite دارد. بستهٔ هاست اشتراکی sql.js را برای Node.js 20 هم همراه دارد.
 3. آدرس دامنه را در مرورگر باز کن تا ویزارد نصب توکن بات تلگرام، کلید API و وب‌هوک را تنظیم کند.
 4. *(برای خودکاری واقعی ۲۴/۷)* دستور `/heartbeat` را در چت خصوصی مدیر با ربات بفرست و دستور یک‌خطی `curl` آماده‌شده را در **cPanel → Cron Jobs** (هر ۱ یا ۲ دقیقه) قرار بده تا حتی پس از خوابیدن Passenger، موتور ۲۴/۷ بدون وقفه اجرا شود.
 

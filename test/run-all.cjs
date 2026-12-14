@@ -27,7 +27,7 @@ function run(name, cmd, { timeoutMs = 180_000 } = {}) {
   return ok;
 }
 
-console.log('🧪 Jinx Harness v2.5.1 — full test suite\n' + '═'.repeat(56));
+console.log('🧪 Jinx Harness v2.6.0 — full test suite\n' + '═'.repeat(56));
 
 // 1. static syntax checks
 const files = ['app.js', 'check.js', 'gateway.cjs', 'mcp-bridge.cjs', 'mcp-oauth.cjs', 'setup-server.cjs', 'fetch-shim.cjs',
@@ -173,5 +173,5 @@ if (failed) {
   console.log('❌ failing sections: ' + sections.filter((s) => !s.ok).map((s) => s.name).join(', '));
   process.exitCode = 1;
 } else {
-  console.log('✅ Jinx Harness v2.5.1 — all ' + sections.length + ' test layers green');
+  console.log('✅ Jinx Harness v2.6.0 — all ' + sections.length + ' test layers green');
 }

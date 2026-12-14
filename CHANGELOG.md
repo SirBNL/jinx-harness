@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — Telegram scheduling and background delivery
+## v2.6.0 — Telegram scheduling and background delivery
 
 - Schedule one-off, daily and weekly reminders directly with `/remind` in Persian or English. `/tasks` displays local time and offers paginated controls to postpone or cancel a task.
 - Resolve daily and weekly schedules by local calendar time. Repeated daylight-saving minutes run once. Missing minutes are skipped.
