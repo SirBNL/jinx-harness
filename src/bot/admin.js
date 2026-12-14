@@ -2,6 +2,7 @@
 
 import { PROV_CAPS_CACHE, PROV_MODELS_CACHE, activeProviderOf, hostLabel, maskKey, provCapsKey, providerListOf } from "../ai/client.js";
 import { pbtn } from "./commands.js";
+import { getLocalClock } from "../lib/schedule.js";
 import { telegramMenuCommands } from "../core/command-registry.js";
 import { renderDoctorReport, runDoctorDiagnostics } from "../core/doctor.js";
 import { premiumize } from "../lib/format.js";
@@ -404,6 +405,7 @@ async function viewLimits(env) {
 }
 async function viewSchedule(env) {
   const cfg = await getConfig(env);
+  const zone = env.TIMEZONE || "Asia/Tehran";
   const r = await env.DB.prepare(
     `SELECT id, type, status, run_at, attempts, payload FROM tasks ORDER BY (status IN ('pending','running')) DESC, run_at DESC LIMIT 12`
   ).all();
@@ -414,10 +416,11 @@ async function viewSchedule(env) {
     } catch {
     }
     const what = t.type === "reminder" ? String(p.message || "") : String(p.goal || "");
+    const { dayKey, hhmm } = getLocalClock(t.run_at, zone);
     const icon = t.status === "pending" ? "\u23F3" : t.status === "running" ? "\u{1F3C3}" : t.status === "done" ? "\u2705" : t.status === "cancelled" ? "\u{1F6AB}" : "\u274C";
-    return `${icon} <code>#${t.id}</code> [${t.type}] ${escHtml(what.slice(0, 60))} \u2192 <code>${new Date(t.run_at * 1e3).toISOString().slice(0, 16).replace("T", " ")}</code>`;
+    return `${icon} <code>#${t.id}</code> [${t.type}] ${escHtml(what.slice(0, 60))} \u2192 <code>${dayKey} ${hhmm}</code>`;
   });
-  const text = `\u23F0 <b>\u0632\u0645\u0627\u0646\u200C\u0628\u0646\u062F\u06CC \u0648 \u06F2\u06F4/\u06F7</b>
+  const text = `\u23F0 <b>\u0632\u0645\u0627\u0646\u200C\u0628\u0646\u062F\u06CC \u0648 \u06F2\u06F4/\u06F7</b> · ${escHtml(zone)}
 
 <b>\u062D\u0627\u0644\u062A \u062E\u0648\u062F\u0645\u062E\u062A\u0627\u0631:</b> ${cfg.autonomous.enabled ? "\u0631\u0648\u0634\u0646 \u2705" : "\u062E\u0627\u0645\u0648\u0634"} (\u0647\u0631 ${cfg.autonomous.interval_min} \u062F\u0642\u06CC\u0642\u0647)
 <blockquote expandable>${escHtml(cfg.autonomous.prompt.slice(0, 300))}</blockquote>

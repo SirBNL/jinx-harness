@@ -91,6 +91,15 @@ const server = http.createServer((req, res) => {
     };
     const toolCall = (id, name, args) => reply({ role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, 'tool_calls');
 
+    if (lastUserText.includes('[Scheduled wake-up]')) {
+      if (!calledTool(msgs, 'list_tasks')) {
+        toolCall('call_scheduled', 'list_tasks', {});
+      } else {
+        reply({ role: 'assistant', content: 'Scheduled report delivered' }, 'stop');
+      }
+      return;
+    }
+
     // ── phase 2: agent-driven MCP connect (permission gate + OAuth) ──────────
     // (paste branch first — the pasted callback URL also contains "/mcp")
     if (/oauth\/mcp\/callback\?/.test(lastUserText) && toolNames.includes('mcp_oauth_complete')) {

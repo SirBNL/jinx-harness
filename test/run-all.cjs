@@ -33,7 +33,7 @@ console.log('🧪 Jinx Harness v2.5.1 — full test suite\n' + '═'.repeat(56))
 const files = ['app.js', 'check.js', 'gateway.cjs', 'mcp-bridge.cjs', 'mcp-oauth.cjs', 'setup-server.cjs', 'fetch-shim.cjs',
   'test/mock-mcp-server.cjs', 'test/mock-telegram.cjs', 'test/mock-llm.cjs',
   'test/mock-telegram-sec.cjs', 'test/mock-llm-sec.cjs',
-  'test/unit-bridge.cjs', 'test/unit-v21.cjs', 'test/unit-sec.cjs', 'test/unit-tokens-compact.cjs', 'test/unit-v23-arch.cjs', 'test/unit-v24-autonomous.cjs', 'test/unit-v25-skills-coding.cjs', 'test/unit-agent-guard.cjs', 'test/unit-knowledge.cjs', 'test/e2e.cjs', 'test/e2e-sec.cjs', 'dist/portable.cjs'];
+  'test/unit-bridge.cjs', 'test/unit-v21.cjs', 'test/unit-sec.cjs', 'test/unit-tokens-compact.cjs', 'test/unit-v23-arch.cjs', 'test/unit-v24-autonomous.cjs', 'test/unit-v25-skills-coding.cjs', 'test/unit-agent-guard.cjs', 'test/unit-knowledge.cjs', 'test/unit-scheduler.mjs', 'test/e2e.cjs', 'test/e2e-sec.cjs', 'dist/portable.cjs'];
 let staticOk = true;
 for (const f of files) {
   const p = path.join(ROOT, f);
@@ -60,6 +60,10 @@ if (!v24Wired) { console.log('  ✗ dist/portable.cjs is missing v2.4 24/7 proac
 // bundle must carry v2.5 Principal skills, official GitHub skill installer, IDE coding tools, and agent stream/tool guards
 const v25Wired = bundle.includes('installSkillFromGitHub') && bundle.includes('auditSkillSafety') && bundle.includes('read_skill_resource') && bundle.includes('check_syntax') && bundle.includes('project_symbols') && bundle.includes('project_snapshot') && bundle.includes('project_rollback') && bundle.includes('extractInlineToolCalls') && bundle.includes('createDraftController') && bundle.includes('diagnoseToolArgsError') && bundle.includes('checkCompletionGate') && bundle.includes('classifyProviderError') && bundle.includes('createLoopGuard') && bundle.includes('isBookkeepingTurn') && bundle.includes('searchKnowledge') && bundle.includes('ingestDocument') && bundle.includes('kb_chunks_fts');
 if (!v25Wired) { console.log('  ✗ dist/portable.cjs is missing v2.5/v2.6 skills / IDE coding / agent guard / Second-Brain KB modules'); staticOk = false; }
+if (!['0008_task_claims.sql', 'runDueTasks', 'handleRemind', 'handleTaskCallback'].every(s => bundle.includes(s))) {
+  console.log('  ✗ dist/portable.cjs is missing scheduler support. Run npm run build.');
+  staticOk = false;
+}
 sections.push({ name: 'static: syntax + bundle wiring', ok: staticOk, out: '' });
 if (!staticOk) failed++;
 console.log((staticOk ? ' ✓' : ' ✗') + ' static: syntax (' + files.length + ' files) + bundle v2.6 wiring');
@@ -130,6 +134,10 @@ for (const line of (sections[sections.length - 1].out || '').split('\n')) {
 const sharedOk = run('shared hosting', ['test/unit-shared.mjs']);
 console.log(sections.at(-1).out);
 
+const schedulerOk = run('scheduler', ['--test', 'test/unit-scheduler.mjs']);
+console.log('\n── scheduler ──────────────────────────────────────');
+console.log(sections.at(-1).out.split('\n').filter(line => !line.includes('[portable] migration')).join('\n'));
+
 // 4. E2E
 console.log('\n── end-to-end (Telegram → agent → MCP → answer → OAuth connect) ' + '─'.repeat(4));
 const e2eOk = run('e2e', ['test/e2e.cjs'], { timeoutMs: 360_000 });
@@ -146,6 +154,7 @@ for (const line of (sections[sections.length - 1].out || '').split('\n')) {
 
 // report
 console.log('\n' + '═'.repeat(56));
+console.log('  scheduler … ' + (schedulerOk ? '✓' : '✗'));
 console.log('  shared … ' + (sharedOk ? '✓' : '✗'));
 console.log('  static … ' + (sections[0].ok ? '✓' : '✗'));
 console.log('  unit  … ' + (unitOk ? '✓ (38 checks)' : '✗'));
@@ -157,12 +166,12 @@ console.log('  v2.4  … ' + (unitV24Ok ? '✓ (17 checks)' : '✗'));
 console.log('  v2.5  … ' + (unitV25Ok ? '✓ (20 checks)' : '✗'));
 console.log('  guard … ' + (unitGuardOk ? '✓ (15 checks)' : '✗'));
 console.log('  kb    … ' + (unitKbOk ? '✓ (8 checks)' : '✗'));
-console.log('  e2e   … ' + (e2eOk ? '✓ (19 checks)' : '✗'));
+console.log('  e2e   … ' + (e2eOk ? '✓ (26 checks)' : '✗'));
 console.log('  e2esc … ' + (e2eSecOk ? '✓ (13 checks)' : '✗'));
 console.log('═'.repeat(56));
 if (failed) {
   console.log('❌ failing sections: ' + sections.filter((s) => !s.ok).map((s) => s.name).join(', '));
   process.exitCode = 1;
 } else {
-  console.log('✅ Jinx Harness v2.5.1 — all 13 test layers green');
+  console.log('✅ Jinx Harness v2.5.1 — all ' + sections.length + ' test layers green');
 }

@@ -107,6 +107,7 @@ function ctrl(mock, obj) {
     'TIMEZONE=Asia/Tehran',
     'DEFAULT_LANG=fa',
     'PORTABLE_PORT=46123',
+    'JINX_HEARTBEAT_TOKEN=e2e-heartbeat-token',
     'JINX_BRAND_NAME=Jinx Harness',
     'JINX_ALIAS=jinx-harness',
     '',
@@ -352,6 +353,57 @@ function ctrl(mock, obj) {
   const dNeg = await ctrl(tg, { op: 'dump' });
   const secondCards = ((dNeg && dNeg.sendMessage) || []).filter((m) => m.reply_markup && JSON.stringify(m.reply_markup).includes('x:appr:0:y'));
   T('gate: no second approval card for a non-admin request', secondCards.length <= 1, 'cards=' + secondCards.length);
+
+  // Drive the compiled scheduler through polling and the real durable alarm.
+  const before = (await ctrl(llm, { op: 'dump' })).requests.length;
+  const reminder = 'وقت استراحت <۵> & ۶';
+  await ctrl(tg, {
+    op: 'queue',
+    update: {
+      update_id: 910031,
+      message: {
+        message_id: 531, date: Math.floor(Date.now() / 1000),
+        from: { id: 70001, is_bot: false, first_name: 'E2E', language_code: 'fa' },
+        chat: { id: 70001, type: 'private' },
+        text: '/remind ۵ ثانیه ' + reminder,
+      },
+    },
+  });
+  const reminderDeadline = Date.now() + 15000;
+  let sent = [];
+  while (Date.now() < reminderDeadline) {
+    await sleep(250);
+    sent = (await ctrl(tg, { op: 'dump' }))?.sendMessage || [];
+    if (sent.some(m => m.text === reminder)) break;
+  }
+  T('reminder: Persian confirmation has local timezone and task controls',
+    sent.some(m => m.text.includes('Asia/Tehran') && m.text.includes('&lt;۵&gt;') &&
+      JSON.stringify(m.reply_markup).includes('u:tasks:page:0')));
+  T('reminder: alarm delivers original plain text once', sent.filter(m => m.text === reminder && !m.parse_mode).length === 1);
+  T('reminder: zero model requests', (await ctrl(llm, { op: 'dump' })).requests.length === before);
+
+  // Run a recurring job through the HTTP heartbeat, the agent tool loop
+  // and delivery before checking the state used by its next invocation.
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(path.join(FIX, 'portable', 'data', 'jinx.db'));
+  try {
+    const started = Math.floor(Date.now() / 1000);
+    const job = db.prepare(
+      "INSERT INTO tasks(type,user_id,chat_id,payload,run_at,created_at) VALUES ('job',70001,70001,?,?,?) RETURNING id"
+    ).get(JSON.stringify({ goal: 'List scheduled tasks', when: { interval_min: 10 }, recurring: true }), started, started);
+    const heartbeat = await fetch('http://127.0.0.1:46123/internal/heartbeat', {
+      headers: { 'X-Heartbeat-Token': 'e2e-heartbeat-token' }, signal: AbortSignal.timeout(20000)
+    });
+    const row = db.prepare("SELECT * FROM tasks WHERE id=?").get(job.id);
+    T('job: heartbeat runs tool and delivers the final report',
+      heartbeat.ok && row.result === 'Scheduled report delivered' &&
+      allOut(await ctrl(tg, { op: 'dump' })).some(m => fullText(m).includes(row.result)), row.result);
+    T('job: recurring task releases claim and clears history after delivery',
+      row.status === 'pending' && row.claim_id === null && row.attempts === 0 &&
+      row.run_at >= started + 600 && JSON.parse(row.payload).history?.length === 0);
+  } catch (e) {
+    T('job: live heartbeat', false, e.message);
+  } finally { db.close(); }
 
   // cleanup
   agent.kill('SIGTERM');

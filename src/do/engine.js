@@ -44,7 +44,10 @@ var JinxEngine = class {
     let next = now2 + HEARTBEAT_MS;
     try {
       const due = await this.env.DB.prepare(
-        "SELECT MIN(run_at) * 1000 AS m FROM tasks WHERE status IN ('pending','running')"
+        `SELECT MIN(next_at) * 1000 AS m FROM (
+          SELECT MIN(run_at) AS next_at FROM tasks WHERE status='pending'
+          UNION ALL SELECT MIN(lease_until) FROM tasks WHERE status='running'
+        )`
       ).first();
       if (due?.m != null && due.m < next) next = due.m;
       const { getConfig: getConfig2 } = await import("../lib/settings.js");

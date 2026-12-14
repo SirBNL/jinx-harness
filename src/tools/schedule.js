@@ -1,73 +1,9 @@
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/tools/schedule.js
 
 import { ensureManageable } from "../lib/channels.js";
-import { kickEngine } from "../lib/kick.js";
-import { now } from "../lib/util.js";
+import { cancelTask, scheduleTask } from "../lib/tasks.js";
+export { advanceRecurring, computeNext } from "../lib/schedule.js";
 
-function wallParts(tz, atSec) {
-  try {
-    const fmt = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz,
-      weekday: "short",
-      hour: "numeric",
-      minute: "numeric",
-      hour12: false
-    });
-    const parts = fmt.formatToParts(new Date(atSec * 1e3));
-    const get = (t) => parts.find((p) => p.type === t)?.value;
-    const wd = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
-    let hour = parseInt(get("hour") || "0", 10);
-    if (hour === 24) hour = 0;
-    return { dow: wd[get("weekday") || "Mon"] ?? 1, hour, minute: parseInt(get("minute") || "0", 10) };
-  } catch {
-    return { dow: 1, hour: 0, minute: 0 };
-  }
-}
-function nextOccurrence(tz, fromSec, timeHHMM, dow) {
-  const [h, m] = String(timeHHMM).split(":").map((n) => parseInt(n, 10) || 0);
-  const wp = wallParts(tz, fromSec);
-  const nowMin = wp.hour * 60 + wp.minute;
-  const tMin = h * 60 + m;
-  if (dow == null) {
-    let delta = ((tMin - nowMin) % 1440 + 1440) % 1440;
-    if (delta < 2) delta += 1440;
-    return fromSec + delta * 60 + 30;
-  }
-  for (let d = 0; d < 8; d++) {
-    const candidateDow = (wp.dow - 1 + d) % 7 + 1;
-    if (candidateDow !== dow) continue;
-    if (d === 0 && tMin > nowMin + 1) return fromSec + (tMin - nowMin) * 60 + 30;
-    if (d > 0) return fromSec + d * 86400 + (tMin - nowMin) * 60 + 30;
-  }
-  return fromSec + 7 * 86400;
-}
-function computeNext(when, fromSec, tz) {
-  if (!when || typeof when !== "object") return null;
-  if (typeof when.unix === "number" && when.unix > fromSec + 30) return Math.round(when.unix);
-  if (typeof when.delay_sec === "number" && when.delay_sec > 0) return fromSec + Math.max(MIN_DELAY_SEC, Math.round(when.delay_sec));
-  if (typeof when.interval_min === "number" && when.interval_min > 0) {
-    return fromSec + Math.max(MIN_INTERVAL_SEC, Math.round(when.interval_min * 60));
-  }
-  if (typeof when.daily === "string" && /^\d{1,2}:\d{2}$/.test(when.daily)) {
-    return nextOccurrence(tz, fromSec, when.daily);
-  }
-  if (when.weekly && typeof when.weekly === "object" && /^\d{1,2}:\d{2}$/.test(String(when.weekly.time || ""))) {
-    const dow = Number(when.weekly.dow ?? when.weekly.day ?? 1) || 1;
-    return nextOccurrence(tz, fromSec, String(when.weekly.time), Math.min(7, Math.max(1, dow)));
-  }
-  return null;
-}
-function isRecurring(when) {
-  return !!(when && (when.daily || when.weekly || when.interval_min));
-}
-function advanceRecurring(task, firedAt, tz) {
-  const when = task.payload?.when ?? task.payload?.schedule;
-  if (!isRecurring(when)) return null;
-  if (when.interval_min) return firedAt + Math.max(MIN_INTERVAL_SEC, Math.round(when.interval_min * 60));
-  return computeNext(when, firedAt + 60, tz);
-}
-var MIN_INTERVAL_SEC = 60;
-var MIN_DELAY_SEC = 5;
 var scheduleTools = [
   {
     meta: {
@@ -78,7 +14,7 @@ var scheduleTools = [
         type: "function",
         function: {
           name: "set_reminder",
-          description: 'Schedule a reminder/message for a chat. `when` is one of: {unix: <epoch seconds>} for one-shot, {delay_sec}, {daily: "HH:MM"} (bot timezone, recurs), {weekly: {dow: 1-7 (Mon=1), time: "HH:MM"}} (recurs), {interval_min} (recurs). Compute unix yourself from CURRENT_TIME. Always confirm the exact time to the user in their language. Optional chat_id: deliver into a DIFFERENT chat \u2014 e.g. the user\u2019s channel (cron-style scheduled channel posts): pass the channel id from verify_channel; the gate requires the requesting user to manage that chat (or you to be the bot owner).',
+          description: 'Schedule a reminder/message for a chat. `when` is one of: {unix: <epoch seconds>} for one-shot, {delay_sec}, {daily: "HH:MM"} (bot timezone, recurs), {weekly: {dow: 1-7 (Mon=1), time: "HH:MM"}} (recurs), {interval_min} (recurs). Compute unix yourself from CURRENT_TIME. Always confirm the exact time to the user in their language. Optional chat_id: deliver into a DIFFERENT chat \u2014 e.g. the user\u2019s channel (cron-style scheduled channel posts): pass the channel id from verify_channel; the requesting user must manage that chat.',
           parameters: {
             type: "object",
             properties: {
@@ -95,12 +31,8 @@ var scheduleTools = [
       if (ctx.source === "guest") {
         return { error: "Guest chats cannot schedule tasks \u2014 ask the user to open a private chat with the bot first." };
       }
-      const tz = ctx.env.TIMEZONE || "Asia/Tehran";
-      const runAt = computeNext(args.when, now(), tz);
-      if (!runAt) return { error: "Invalid or past `when`. Provide {unix}, {delay_sec}, {daily}, {weekly} or {interval_min}." };
       const message = String(args.message || "").trim();
       if (!message) return { error: "message required" };
-      const recurring = isRecurring(args.when);
       const originChatId = ctx.chat.id;
       let targetChatId = originChatId;
       const wanted = Number(args.chat_id) || 0;
@@ -109,21 +41,12 @@ var scheduleTools = [
         if (!gate.ok) return { error: gate.error };
         targetChatId = wanted;
       }
-      const r = await ctx.env.DB.prepare(
-        `INSERT INTO tasks (type, chat_id, user_id, payload, status, run_at, created_at)
-     VALUES ('reminder', ?, ?, ?, 'pending', ?, ?) RETURNING id`
-      ).bind(originChatId, ctx.user?.id ?? null, JSON.stringify({ message, when: args.when, recurring, ...targetChatId !== originChatId ? { target_chat_id: targetChatId } : {} }), runAt, now()).first();
-      kickEngine(ctx.env);
-      return {
-        task_id: r?.id,
-        type: "reminder",
-        deliver_to: targetChatId,
-        deliver_to_is_channel: targetChatId !== originChatId,
-        run_at: runAt,
-        run_at_iso: new Date(runAt * 1e3).toISOString(),
-        timezone: tz,
-        recurring
-      };
+      const result = await scheduleTask(ctx.env, {
+        type: "reminder", chatId: originChatId, userId: ctx.user?.id, when: args.when,
+        payload: { message, ...targetChatId !== originChatId ? { target_chat_id: targetChatId } : {} }
+      });
+      if (result.error) return result;
+      return { ...result, deliver_to: targetChatId, deliver_to_is_channel: targetChatId !== originChatId };
     }
   },
   {
@@ -152,31 +75,15 @@ var scheduleTools = [
       if (ctx.source === "guest") {
         return { error: "Guest chats cannot create background jobs \u2014 ask the user to open a private chat with the bot first." };
       }
-      const tz = ctx.env.TIMEZONE || "Asia/Tehran";
-      const runAt = computeNext(args.when, now(), tz);
-      if (!runAt) return { error: "Invalid or past `when`." };
       const goal = String(args.goal || "").trim();
       if (!goal) return { error: "goal required" };
-      const payload = {
-        goal,
-        when: args.when,
-        recurring: isRecurring(args.when),
-        history: [],
-        budget: Math.min(25, Math.max(2, Number(args.budget_iterations) || 8))
-      };
-      const r = await ctx.env.DB.prepare(
-        `INSERT INTO tasks (type, chat_id, user_id, payload, status, run_at, created_at)
-     VALUES ('job', ?, ?, ?, 'pending', ?, ?) RETURNING id`
-      ).bind(ctx.chat.id, ctx.user?.id ?? null, JSON.stringify(payload), runAt, now()).first();
-      kickEngine(ctx.env);
-      return {
-        task_id: r?.id,
-        type: "job",
-        run_at: runAt,
-        run_at_iso: new Date(runAt * 1e3).toISOString(),
-        timezone: tz,
-        recurring: payload.recurring
-      };
+      return scheduleTask(ctx.env, {
+        type: "job", chatId: ctx.chat.id, userId: ctx.user?.id, when: args.when,
+        payload: {
+          goal, history: [],
+          budget: Math.min(25, Math.max(2, Number(args.budget_iterations) || 8))
+        }
+      });
     }
   },
   {
@@ -201,7 +108,7 @@ var scheduleTools = [
     handler: async (ctx, args) => {
       const statusFilter = args.include_done ? "" : "AND status IN ('pending','running')";
       const rows2 = await ctx.env.DB.prepare(
-        `SELECT id, type, status, run_at, payload FROM tasks
+        `SELECT id, chat_id, type, status, run_at, payload FROM tasks
      WHERE chat_id = ? ${statusFilter} ORDER BY run_at ASC LIMIT 20`
       ).bind(ctx.chat.id).all();
       return {
@@ -244,17 +151,12 @@ var scheduleTools = [
     handler: async (ctx, args) => {
       const id = Number(args.id);
       if (!id) return { error: "id required" };
-      const r = await ctx.env.DB.prepare(
-        `UPDATE tasks SET status = 'cancelled', finished_at = ?
-     WHERE id = ? AND status IN ('pending','running') AND (? OR chat_id = ?)`
-      ).bind(now(), id, ctx.admin ? 1 : 0, ctx.chat.id).run();
-      return { cancelled: !!r.meta.changes, id };
+      const cancelled = await cancelTask(ctx.env, {
+        id, chatId: ctx.chat.id, userId: ctx.user?.id, admin: ctx.admin
+      });
+      return { cancelled, id };
     }
   }
 ];
 
-export {
-  advanceRecurring,
-  computeNext,
-  scheduleTools
-};
+export { scheduleTools };

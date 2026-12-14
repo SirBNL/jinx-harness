@@ -8,6 +8,7 @@ import memory_scope_default from "../../migrations/0004_memory_scope.sql";
 import tokens_analytics_default from "../../migrations/0005_tokens_analytics.sql";
 import autonomous_247_default from "../../migrations/0006_autonomous_247.sql";
 import skills_coding_v25_default from "../../migrations/0007_skills_and_coding_v25.sql";
+import task_claims_default from "../../migrations/0008_task_claims.sql";
 import { applyMigrations, config, defaultDbPath, exitFail, installBackups, installCrashGuard, installFileLogger, installMaxLife, installSingleInstance, makeD1, makeDurable, onShutdown, openDatabase, readAssetBytes, startIngestion } from "../../portable/runtime.mjs";
 import { cronTick } from "../bot/cron.js";
 import { ENGINE_VERSION, buildRuntimeEnv, intEnv, validateBootConfig } from "../core/config.js";
@@ -29,7 +30,8 @@ var MIGRATIONS = [
   ["0004_memory_scope.sql", memory_scope_default],
   ["0005_tokens_analytics.sql", tokens_analytics_default],
   ["0006_autonomous_247.sql", autonomous_247_default],
-  ["0007_skills_and_coding_v25.sql", skills_coding_v25_default]
+  ["0007_skills_and_coding_v25.sql", skills_coding_v25_default],
+  ["0008_task_claims.sql", task_claims_default]
 ];
 async function main() {
   const cfg = config();

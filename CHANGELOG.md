@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — Telegram scheduling and background delivery
+
+- Schedule one-off, daily and weekly reminders directly with `/remind` in Persian or English. `/tasks` displays local time and offers paginated controls to postpone or cancel a task.
+- Resolve daily and weekly schedules by local calendar time. Repeated daylight-saving minutes run once. Missing minutes are skipped.
+- Give each scheduled run a renewable SQLite claim and guard checkpoints, retries and completion against cancellation or replacement. Honor Telegram retry delays and defer AI jobs at the configured token cap.
+- Recheck channel access before scheduled delivery. Show heartbeat setup credentials only in the administrator’s private chat.
+- Deduplicate concurrent webhook events and mission wake-ups. Scope digest deliveries to a user and chat, split long messages and track delivery per page.
+- Correct the quick-start instructions and add scheduler coverage for both SQLite implementations and the compiled runtime.
+
+Stop the old process and cron and back up the full installation before upgrading. Migration `0008_task_claims.sql` keeps existing tasks and requeues legacy running jobs with their saved history. See [delivery guarantees](docs/ARCHITECTURE.md#34-scheduled-delivery).
+
 ## v2.5.1 — Shared hosting improvements
 
 Private greetings in Persian and English now use a shorter prompt and skip tool schemas. In a local mock API test with a fresh chat and «سلام», the request body dropped from 99,502 bytes in full mode to 4,470 bytes in smart mode. Use `JINX_TOOL_ROUTING=full` to restore the previous behavior.
