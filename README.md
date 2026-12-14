@@ -182,7 +182,7 @@ As a session approaches the active model's context limit, Jinx Harness transitio
 
 ### Shared Hosting (cPanel — No SSH)
 
-1. Download the [shared-hosting ZIP](https://github.com/SirBNL/jinx-harness/releases/download/v2.6.0/jinx-harness-v2.6.0-shared.zip) and extract it in your cPanel app directory.
+1. Download the [shared-hosting ZIP](https://github.com/SirBNL/jinx-harness/releases/tag/v2.6.0) and extract it in your cPanel app directory.
 2. Create a **Node.js App** with `app.js` as the startup file. Node.js 24 includes SQLite. The shared-hosting ZIP includes sql.js for Node.js 20.
 3. Open your domain in a browser to complete the setup wizard (Telegram Bot Token, LLM API key, and webhook).
 4. *(For true 24/7 autonomy)* Send `/heartbeat` in a private admin chat and paste the generated 1-line `curl` command into **cPanel → Cron Jobs** (every 1 or 2 minutes) so Passenger wakes and ticks reliably even after idle sleep.
