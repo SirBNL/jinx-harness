@@ -11,7 +11,7 @@ import skills_coding_v25_default from "../../migrations/0007_skills_and_coding_v
 import task_claims_default from "../../migrations/0008_task_claims.sql";
 import { applyMigrations, config, defaultDbPath, exitFail, installBackups, installCrashGuard, installFileLogger, installMaxLife, installSingleInstance, makeD1, makeDurable, onShutdown, openDatabase, readAssetBytes, startIngestion } from "../../portable/runtime.mjs";
 import { cronTick } from "../bot/cron.js";
-import { ENGINE_VERSION, buildRuntimeEnv, intEnv, validateBootConfig } from "../core/config.js";
+import { RUNTIME_VERSION, buildRuntimeEnv, intEnv, validateBootConfig } from "../core/config.js";
 import { __JINX_V9__ } from "../core/cortex-v9.js";
 import { JinxChat } from "../do/chats.js";
 import { JinxEngine } from "../do/engine.js";
@@ -22,7 +22,7 @@ import { JinxSec } from "../security/jinx-sec.js";
 import { setQuickJsLoader } from "../tools/quickjs.js";
 import quickjs_default from "../tools/quickjs.wasm";
 
-var VERSION = ENGINE_VERSION;
+var VERSION = RUNTIME_VERSION;
 var MIGRATIONS = [
   ["0001_init.sql", init_default],
   ["0002_slots.sql", slots_default],

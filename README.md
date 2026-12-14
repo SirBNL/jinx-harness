@@ -6,7 +6,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/release-v2.5.1-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v2.6.0-f59e0b?style=flat-square)](CHANGELOG.md)
 [![Node](https://img.shields.io/badge/node-20%2B-10b981?style=flat-square)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
@@ -27,7 +27,7 @@
 
 ## Reminders without model calls
 
-The development build accepts Persian and English schedules directly in Telegram. Send one of these commands in the chat where you want the reminder.
+Jinx Harness accepts Persian and English schedules directly in Telegram. Send one of these commands in the chat where you want the reminder.
 
 | Command | Delivery |
 |---|---|
@@ -182,8 +182,8 @@ As a session approaches the active model's context limit, Jinx Harness transitio
 
 ### Shared Hosting (cPanel — No SSH)
 
-1. Upload the `jinx-harness` ZIP archive to your cPanel directory and extract it.
-2. Create a **Node.js App** with `app.js` as the startup file. Node.js 24 includes SQLite. On Node.js 20 the repository ZIP also needs `npm ci --omit=dev` for sql.js.
+1. Download the [shared-hosting ZIP](https://github.com/SirBNL/jinx-harness/releases/download/v2.6.0/jinx-harness-v2.6.0-shared.zip) and extract it in your cPanel app directory.
+2. Create a **Node.js App** with `app.js` as the startup file. Node.js 24 includes SQLite. The shared-hosting ZIP includes sql.js for Node.js 20.
 3. Open your domain in a browser to complete the setup wizard (Telegram Bot Token, LLM API key, and webhook).
 4. *(For true 24/7 autonomy)* Send `/heartbeat` in a private admin chat and paste the generated 1-line `curl` command into **cPanel → Cron Jobs** (every 1 or 2 minutes) so Passenger wakes and ticks reliably even after idle sleep.
 

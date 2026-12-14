@@ -3,7 +3,7 @@
 
 import { ConfigError, redactObject } from "./errors.js";
 
-const RUNTIME_VERSION = "2.5.1";
+const RUNTIME_VERSION = "2.6.0";
 const ENGINE_VERSION = "9.6.1-oss";
 
 const PORTABLE_DEFAULTS = Object.freeze({

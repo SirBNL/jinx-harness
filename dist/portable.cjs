@@ -25860,7 +25860,7 @@ var RUNTIME_VERSION, ENGINE_VERSION, PORTABLE_DEFAULTS, PASSTHROUGH_KEYS;
 var init_config = __esm({
   "src/core/config.js"() {
     init_errors();
-    RUNTIME_VERSION = "2.5.1";
+    RUNTIME_VERSION = "2.6.0";
     ENGINE_VERSION = "9.6.1-oss";
     PORTABLE_DEFAULTS = Object.freeze({
       TIMEZONE: "Asia/Tehran",
@@ -31685,7 +31685,7 @@ init_serialize();
 init_jinx_sec();
 init_quickjs2();
 init_quickjs();
-var VERSION = ENGINE_VERSION;
+var VERSION = RUNTIME_VERSION;
 var MIGRATIONS = [
   ["0001_init.sql", init_default],
   ["0002_slots.sql", slots_default],
