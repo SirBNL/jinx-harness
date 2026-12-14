@@ -25,6 +25,24 @@
 
 **Jinx Harness** is a self-hosted 24/7 autonomous Telegram AI agent runtime compiled into a single portable Node.js bundle (`dist/portable.cjs`). It pairs any OpenAI-compatible, Anthropic, Gemini, OpenRouter, or local model with **32 engineered skill playbooks**, an **official GitHub skill installer**, an **IDE-grade coding workspace** inside QuickJS WebAssembly, **zero-token watchers & webhooks**, **remote MCP servers with OAuth 2.0**, **adaptive context compaction**, and **per-user hourly token telemetry** — built to run smoothly on $3 cPanel shared hosting without Docker, Redis, Postgres, or `npm install`.
 
+## Reminders without model calls
+
+The development build accepts Persian and English schedules directly in Telegram. Send one of these commands in the chat where you want the reminder.
+
+| Command | Delivery |
+|---|---|
+| `/remind 20m Take a break` | Once, twenty minutes from now |
+| `/remind 18:30 Call home` | Once, at the next local 18:30 |
+| `/remind daily 09:00 Review plans` | Every morning |
+| `/remind weekly mon 10:00 Team meeting` | Every Monday |
+| `/remind هر سه‌شنبه ۱۵:۰۰ جلسه` | Every Tuesday at 15:00 |
+
+Use `s`, `m`, `h`, or `d` for relative times of at least five seconds. The bot uses `TIMEZONE` (default `Asia/Tehran`). A missing daylight-saving minute is skipped. A repeated minute fires on the first occurrence only. If your host sleeps, delivery waits for the next wake-up.
+
+Open `/tasks` to see upcoming reminders and AI jobs in the bot’s local time. The creator or bot admin can postpone a pending occurrence by 10 minutes or one hour, or confirm cancellation of the whole series. An operation already sent to Telegram or another service may still complete. Use `/digest now` for queued updates belonging to you in the current chat.
+
+**Upgrading from v2.5.1** requires the new portable bundle. Stop the old process and cron, then back up the installation including `portable/.env` and `portable/data/`. Startup applies migration `0008` automatically. Restore the matching backup if you roll back.
+
 ## Shared hosting in v2.5.1
 
 A fresh private chat that starts with **«سلام»** now sends a **4,470-byte** model request. The full request was **99,502 bytes**. Smart routing recognizes common Persian and English greetings. Attachments, ambiguous requests and resumed tasks keep the full toolset.
@@ -39,7 +57,7 @@ A fresh private chat that starts with **«سلام»** now sends a **4,470-byte*
 
 Median of five warm runs on Node.js 24 with in-memory SQLite and 1 KiB message bodies. The request size comparison used mock APIs on Node.js 20 and 24. These measurements cover local operations only. Live model response times depend on the provider and network.
 
-[Download the prebuilt ZIP](https://github.com/SirBNL/jinx-harness/releases/tag/v2.5.1) · [Upgrade notes](CHANGELOG.md) · Set `JINX_TOOL_ROUTING=full` to disable smart routing.
+[Download the previous v2.5.1 ZIP](https://github.com/SirBNL/jinx-harness/releases/tag/v2.5.1) · [Upgrade notes](CHANGELOG.md) · Set `JINX_TOOL_ROUTING=full` to disable smart routing.
 
 ---
 
@@ -113,7 +131,7 @@ Full systems design and threat model: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE
 
 ## Telemetry & Context Management
 
-Token usage is aggregated hourly per user in SQLite WAL, distinguishing prompt-cache hits, reasoning tokens, and background autonomous runs from interactive turns. Admins can inspect fleet-wide consumption via `/tokens all`, drill into individual users via `/tokens <uid>`, or cap rolling 24-hour usage with `JINX_DAILY_TOKEN_LIMIT` and `JINX_BG_DAILY_TOKEN_CAP`.
+Token usage is aggregated hourly per user in SQLite WAL, distinguishing prompt-cache hits, reasoning tokens, and background autonomous runs from interactive turns. Admins can inspect fleet-wide consumption via `/tokens all`, drill into individual users via `/tokens <uid>`, or cap rolling 24-hour usage with `JINX_DAILY_TOKEN_CAP` and `JINX_BG_DAILY_TOKEN_CAP`.
 
 <div align="center">
   <img src="assets/token-telemetry.svg" alt="Hourly per-user token telemetry and Telegram card preview" width="100%" />
@@ -142,6 +160,8 @@ As a session approaches the active model's context limit, Jinx Harness transitio
 | Command | Scope | Description |
 | :--- | :---: | :--- |
 | `/skills [install <github-url> \| update <id> \| info <id> \| remove <id>]` | User / Admin | Browse 32 engineered skills, inspect metadata/references, or install &amp; update official GitHub skills |
+| `/remind <schedule> <text>` | User | Create a one-time, daily or weekly reminder in this chat |
+| `/tasks` | User | View, postpone and cancel scheduled tasks |
 | `/watch [list \| url \| rss \| json \| uptime \| webhook]` | User | Create, pause, resume, or remove 24/7 zero-token watchers and inbound webhooks |
 | `/mission [list \| add \| stop]` | User | Manage persistent multi-day autonomous goals with stateful working memory |
 | `/quiet [HH:MM-HH:MM \| off \| cap <N>]` | User | Configure timezone-aware Quiet Hours and 24h background token budget cap |
@@ -163,18 +183,18 @@ As a session approaches the active model's context limit, Jinx Harness transitio
 ### Shared Hosting (cPanel — No SSH)
 
 1. Upload the `jinx-harness` ZIP archive to your cPanel directory and extract it.
-2. Create a **Node.js App** (Node 20+) with `dist/portable.cjs` as the startup file.
+2. Create a **Node.js App** with `app.js` as the startup file. Node.js 24 includes SQLite. On Node.js 20 the repository ZIP also needs `npm ci --omit=dev` for sql.js.
 3. Open your domain in a browser to complete the setup wizard (Telegram Bot Token, LLM API key, and webhook).
-4. *(For true 24/7 autonomy)* Send `/heartbeat` to your bot and paste the generated 1-line `curl` command into **cPanel → Cron Jobs** (every 1 or 2 minutes) so Passenger wakes and ticks reliably even after idle sleep.
+4. *(For true 24/7 autonomy)* Send `/heartbeat` in a private admin chat and paste the generated 1-line `curl` command into **cPanel → Cron Jobs** (every 1 or 2 minutes) so Passenger wakes and ticks reliably even after idle sleep.
 
 ### VPS / Local
 
 ```bash
 git clone https://github.com/SirBNL/jinx-harness.git
 cd jinx-harness
-cp .env.example .env
-# Set TELEGRAM_BOT_TOKEN, LLM_API_KEY, LLM_MODEL, ALLOWED_USERS
-node dist/portable.cjs
+cp portable/.env.example portable/.env
+# Set BOT_TOKEN, ADMIN_ID, WEBHOOK_SECRET, JINX_API_KEY, JINX_BASE_URL and JINX_MODEL
+node app.js
 ```
 
 <details>
@@ -182,18 +202,19 @@ node dist/portable.cjs
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `TELEGRAM_BOT_TOKEN` | *(setup wizard)* | Bot token from `@BotFather` |
-| `LLM_API_KEY` / `LLM_BASE_URL` | OpenAI / OpenRouter | OpenAI-compatible, Anthropic, Gemini, or Ollama endpoint |
-| `ALLOWED_USERS` / `ADMIN_USERS` | Owner only | Comma-separated numeric Telegram user IDs |
-| `JINX_DAILY_TOKEN_LIMIT` | `0` *(unlimited)* | Rolling 24-hour per-user interactive token budget |
+| `BOT_TOKEN` | *(setup wizard)* | Bot token from `@BotFather` |
+| `JINX_API_KEY` / `JINX_BASE_URL` / `JINX_MODEL` | *(setup wizard)* | OpenAI-compatible, Anthropic, Gemini, or Ollama endpoint |
+| `ADMIN_ID` | *(setup wizard)* | Numeric Telegram administrator ID. Set access mode separately in the admin panel |
+| `WEBHOOK_SECRET` | *(wizard-generated)* | Use a long random value for manual setups |
+| `TIMEZONE` | `Asia/Tehran` | IANA time zone for schedules |
+| `JINX_DAILY_TOKEN_CAP` | `0` *(unlimited)* | Rolling 24-hour per-user interactive token budget |
 | `JINX_BG_DAILY_TOKEN_CAP` | `150000` | Separate rolling 24-hour background autonomy token cap |
 | `JINX_HEARTBEAT_TOKEN` | *(auto-derived)* | Optional custom token for `/internal/heartbeat` cron pings |
-| `JINX_LOG_RETENTION_DAYS` | `90` | Automatic SQLite telemetry and log retention window |
 | `JINX_CONTEXT_WINDOW` | *(auto-detected)* | Optional manual context window override |
 
 ```bash
 # Rebuild dist/portable.cjs after modifying src/
-npm install
+npm ci
 npm run build
 
 # Run unit, security, autonomy, and end-to-end test suites

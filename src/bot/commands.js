@@ -1,5 +1,6 @@
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/bot/commands.js
 
+import { handleRemind, handleTaskCallback, showTasks } from "./tasks.js";
 import { activeProviderOf, chat, jinxAliasOf } from "../ai/client.js";
 import { renderCommandsMarkdown } from "../core/command-registry.js";
 import { renderDoctorReport, runDoctorDiagnostics } from "../core/doctor.js";
@@ -26,6 +27,7 @@ import { premiumize } from "../lib/format.js";
 import { deleteDocument, listDocuments, searchKnowledge } from "../lib/knowledge.js";
 import { logEvent } from "../lib/log.js";
 import { detectModelContext } from "../lib/model-context.js";
+import { asciiDigits } from "../lib/schedule.js";
 import { getConfig, getSnapshot, setPendingAdmin } from "../lib/settings.js";
 import { premiumMap, slotBtn } from "../lib/slots.js";
 import { answerCallback, deleteMessage, editMessageText, sendDocument, sendMessage, sendRichMessage } from "../lib/tg.js";
@@ -117,29 +119,10 @@ Just write anything \u2014 or start from /menu.`;
       await handleSkillsCommand(env, msg.chat.id, args, admin, fa);
       return;
     }
-    case "tasks": {
-      const r = await env.DB.prepare(
-        `SELECT id, type, status, run_at, payload FROM tasks WHERE chat_id = ? AND status IN ('pending','running') ORDER BY run_at ASC LIMIT 15`
-      ).bind(msg.chat.id).all();
-      const items = r.results || [];
-      if (!items.length) {
-        await say(env, msg.chat.id, fa ? "\u{1F4ED} \u062A\u0633\u06A9 \u0641\u0639\u0627\u0644\u06CC \u0646\u062F\u0627\u0631\u06CC." : "\u{1F4ED} No active tasks.");
-        return;
-      }
-      const lines = items.map((t) => {
-        let p = {};
-        try {
-          p = JSON.parse(t.payload);
-        } catch {
-        }
-        const when = new Date(t.run_at * 1e3).toISOString().slice(0, 16).replace("T", " ");
-        const what = t.type === "reminder" ? String(p.message || "") : `\u{1F916} ${String(p.goal || "")}`;
-        return `\u2022 <code>#${t.id}</code> ${t.type === "reminder" ? "\u23F0" : "\u{1F916}"} ${when} UTC
-  ${what.slice(0, 100)}`;
-      });
-      await sendMessage(env, msg.chat.id, (fa ? "\u{1F4CB} <b>\u062A\u0633\u06A9\u200C\u0647\u0627\u06CC \u0641\u0639\u0627\u0644 \u062A\u0648:</b>\n\n" : "\u{1F4CB} <b>Your active tasks:</b>\n\n") + lines.join("\n"), { link_preview_options: { is_disabled: true } });
-      return;
-    }
+    case "remind":
+      return handleRemind(env, msg, text.slice(1 + raw.length), cfg, admin, fa);
+    case "tasks":
+      return showTasks(env, msg, admin, fa);
     case "watch":
     case "watchers": {
       const subParts = args.trim().split(/\s+/).filter(Boolean);
@@ -258,7 +241,7 @@ Just write anything \u2014 or start from /menu.`;
     }
     case "quiet":
     case "dnd": {
-      const a = args.trim();
+      const a = asciiDigits(args.trim());
       const prefs = await getAutonomyPrefs(env, from.id, msg.chat.id);
       if (a.toLowerCase() === "off" || a.toLowerCase() === "disable") {
         await saveAutonomyPrefs(env, from.id, msg.chat.id, { quiet_start: "", quiet_end: "" });
@@ -292,7 +275,9 @@ Just write anything \u2014 or start from /menu.`;
       const sub = (subParts[0] || "status").toLowerCase();
       if (sub === "now" || sub === "flush") {
         const r = await flushDigestForUser(env, from.id, msg.chat.id, { force: true });
-        if (!r.flushed) {
+        if (r.busy) {
+          await say(env, msg.chat.id, fa ? "ارسال خلاصه در جریان است." : "Digest delivery is in progress.");
+        } else if (!r.flushed) {
           await say(env, msg.chat.id, fa ? "📭 هیچ موردی در صف خلاصهٔ روزانه نیست." : "📭 Digest queue is empty.");
         }
         return;
@@ -303,7 +288,7 @@ Just write anything \u2014 or start from /menu.`;
         return;
       }
       const prefs = await getAutonomyPrefs(env, from.id, msg.chat.id);
-      const pending = await env.DB.prepare("SELECT COUNT(*) AS c FROM digest_queue WHERE user_id = ? AND flushed_at IS NULL").bind(from.id).first().catch(() => ({ c: 0 }));
+      const pending = await env.DB.prepare("SELECT COUNT(*) AS c FROM digest_queue WHERE user_id = ? AND chat_id = ? AND flushed_at IS NULL").bind(from.id, msg.chat.id).first().catch(() => ({ c: 0 }));
       await sendMessage(env, msg.chat.id, fa
         ? `🌅 <b>خلاصهٔ هوشمند روزانه</b>\n\n• زمان ارسال: <b>${escHtml(prefs.digest_time)}</b> (${escHtml(prefs.timezone)})\n• موارد در صف: <b>${Number(pending?.c) || 0}</b>\n\n• ارسال همین الان: <code>/digest now</code>\n• تغییر ساعت: <code>/digest time 08:30</code>`
         : `🌅 <b>Daily Briefing Digest</b>\n\n• Delivery time: <b>${escHtml(prefs.digest_time)}</b> (${escHtml(prefs.timezone)})\n• Queued items: <b>${Number(pending?.c) || 0}</b>\n\n• Send now: <code>/digest now</code>\n• Change time: <code>/digest time 08:30</code>`, { parse_mode: "HTML", link_preview_options: { is_disabled: true } });
@@ -313,6 +298,12 @@ Just write anything \u2014 or start from /menu.`;
     case "cron": {
       if (!admin) {
         await say(env, msg.chat.id, fa ? "⛔️ دستور /heartbeat مخصوص ادمین است." : "⛔️ /heartbeat is restricted to the admin.");
+        return;
+      }
+      if (msg.chat.type !== "private" || msg.chat.id !== from.id) {
+        await say(env, msg.chat.id, fa
+          ? "برای دیدن تنظیمات کرون، دستور /heartbeat را در گفت‌وگوی خصوصی با ربات بفرست."
+          : "Open a private chat with the bot and send /heartbeat to view cron settings.");
         return;
       }
       const ov = await getAutonomousOverview(env);
@@ -872,24 +863,8 @@ async function handleUserCallback(env, cb) {
     }
     return;
   }
-  if (data === "u:tasks") {
-    const r = await env.DB.prepare(
-      `SELECT id, type, status, run_at, payload FROM tasks WHERE chat_id = ? AND status IN ('pending','running') ORDER BY run_at ASC LIMIT 15`
-    ).bind(chatId).all();
-    const items = r.results || [];
-    const body = items.length ? (fa ? "\u{1F4CB} <b>\u062A\u0633\u06A9\u200C\u0647\u0627\u06CC \u0641\u0639\u0627\u0644:</b>\n\n" : "\u{1F4CB} <b>Active tasks:</b>\n\n") + items.map((t) => {
-      let p = {};
-      try {
-        p = JSON.parse(t.payload);
-      } catch {
-      }
-      return `\u2022 <code>#${t.id}</code> ${new Date(t.run_at * 1e3).toISOString().slice(0, 16).replace("T", " ")} UTC \u2014 ${String(t.type === "reminder" ? p.message : p.goal || "").slice(0, 80)}`;
-    }).join("\n") : fa ? "\u{1F4ED} \u062A\u0633\u06A9 \u0641\u0639\u0627\u0644\u06CC \u0646\u062F\u0627\u0631\u06CC." : "\u{1F4ED} No active tasks.";
-    try {
-      await editMessageText(env, chatId, cb.message.message_id, body, { link_preview_options: { is_disabled: true } });
-    } catch {
-    }
-    return;
+  if (data === "u:tasks" || data.startsWith("u:tasks:")) {
+    return handleTaskCallback(env, cb, cfg);
   }
   if (data === "u:memory") {
     const r = await env.DB.prepare("SELECT kind, content FROM memories WHERE chat_id = ? ORDER BY ts DESC LIMIT 8").bind(chatId).all();

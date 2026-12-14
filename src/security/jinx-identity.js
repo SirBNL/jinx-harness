@@ -1,5 +1,7 @@
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/security/jinx-identity.js
 
+import crypto from "node:crypto";
+
 // ─── Jinx identity layer — verbatim embed of the jinx gateway identity module ───
 // L1: identity anchor system message + input scrubbing; L2: streaming output
 // firewall (content + reasoning). Identity firewall - brand is configurable (JINX_BRAND_NAME / JINX_ALIAS).
@@ -9,7 +11,7 @@ var JinxIdentity = (function () {
   var __maker = () => process.env.JINX_MAKER_NAME || __brand();
   var __alias = () => process.env.JINX_ALIAS || process.env.JINX_MODEL || __brand();
   var __e = {
-    i: function () { return require("node:crypto"); },
+    i: function () { return crypto; },
     v: function () {},
     s: function (defs) {
       for (var j = 0; j < defs.length; j += 2) {

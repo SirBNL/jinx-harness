@@ -4,11 +4,11 @@
 // circuit breaker, background token budget guard, and shared-hosting heartbeat.
 
 import crypto from "node:crypto";
-import { computeNext } from "../tools/schedule.js";
+import { computeNext, getLocalClock, isRecurring, parseHHMM } from "./schedule.js";
 import { logEvent, notifyAdmin } from "./log.js";
 import { readCappedText, safeFetch } from "./safefetch.js";
 import { assertSafeUrl } from "./ssrf.js";
-import { sendMessage, sendRichMessage } from "./tg.js";
+import { sendMessage } from "./tg.js";
 import { escHtml, jsonTry, now, truncate } from "./util.js";
 
 async function defaultAgentRunner(env, req) {
@@ -385,47 +385,6 @@ function parseFeedItems(xml) {
 }
 
 /**
- * Parse "HH:MM" into minutes since midnight [0..1439], or null if invalid.
- */
-function parseHHMM(s) {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || "").trim());
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
-  return h * 60 + min;
-}
-
-function getLocalClock(atSec, tz) {
-  try {
-    const d = new Date(atSec * 1000);
-    const fmt = new Intl.DateTimeFormat("en-CA", {
-      timeZone: tz || "Asia/Tehran",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false
-    });
-    const parts = fmt.formatToParts(d);
-    const get = (t) => parts.find((p) => p.type === t)?.value || "00";
-    let h = parseInt(get("hour"), 10);
-    if (h === 24) h = 0;
-    const min = parseInt(get("minute"), 10);
-    const dayKey = `${get("year")}-${get("month")}-${get("day")}`;
-    return { minutes: h * 60 + min, dayKey, hhmm: `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}` };
-  } catch {
-    const d = new Date(atSec * 1000);
-    return {
-      minutes: d.getUTCHours() * 60 + d.getUTCMinutes(),
-      dayKey: d.toISOString().slice(0, 10),
-      hhmm: d.toISOString().slice(11, 16)
-    };
-  }
-}
-
-/**
  * Accurately determines whether `atSec` falls inside a quiet window (e.g. 23:00-07:30 or 13:00-15:00).
  */
 function isInQuietHours(atSec, tz, startHHMM, endHHMM) {
@@ -555,15 +514,13 @@ async function checkBackgroundTokenBudget(env, userId) {
   };
 }
 
+const DUPLICATE_EVENT_SQL = `SELECT 1 FROM autonomous_events
+  WHERE source_id=? AND dedup_hash=? AND created_at>=?
+    AND status IN ('pending','processing','delivered','digest','silent') LIMIT 1`;
+
 async function isDuplicateEvent(env, sourceId, dedupHash, windowSec = DEFAULT_DEDUP_WINDOW_SEC) {
   await ensureAutonomousSchema(env);
-  const since = now() - Math.max(60, windowSec);
-  const r = await env.DB.prepare(
-    `SELECT id FROM autonomous_events
-     WHERE source_id = ? AND dedup_hash = ? AND created_at >= ? AND status IN ('pending','processing','delivered','digest','silent')
-     LIMIT 1`
-  ).bind(sourceId, dedupHash, since).first().catch(() => null);
-  return !!r;
+  return !!await env.DB.prepare(DUPLICATE_EVENT_SQL).bind(sourceId, dedupHash, now() - Math.max(60, windowSec)).first();
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -681,11 +638,13 @@ async function createMission(env, opts) {
   const goal = String(opts.goal || "").trim().slice(0, 2000);
   if (!goal) return { ok: false, error: "Mission goal is required." };
   const tz = opts.timezone || env?.TIMEZONE || "Asia/Tehran";
-  const schedule = opts.schedule && typeof opts.schedule === "object"
-    ? opts.schedule
-    : { interval_min: Math.max(15, Number(opts.intervalMin) || 60) };
+  const schedule = opts.schedule ?? { interval_min: Math.max(15, Number(opts.intervalMin) || 60) };
   const t = now();
-  const nextRunAt = opts.runImmediately ? t : (computeNext(schedule, t, tz) || (t + 3600));
+  const next = computeNext(schedule, t, tz);
+  if (!next || !isRecurring(schedule)) {
+    return { ok: false, error: "Provide a valid interval_min, daily or weekly mission schedule." };
+  }
+  const nextRunAt = opts.runImmediately ? t : next;
   const id = randomId("m");
   const expiresAt = opts.durationDays ? t + Math.round(Number(opts.durationDays) * 86400) : (opts.expiresAt || null);
   const maxRunsPerDay = Math.max(1, Math.min(48, Number(opts.maxRunsPerDay) || 12));
@@ -981,16 +940,14 @@ async function recordWatcherFailure(env, watcher, errMsg) {
 
 async function enqueueAutonomousEvent(env, ev) {
   await ensureAutonomousSchema(env);
-  const dup = await isDuplicateEvent(env, ev.sourceId, ev.dedupHash, ev.dedupWindowSec || DEFAULT_DEDUP_WINDOW_SEC);
-  if (dup) {
-    return { queued: false, deduped: true };
-  }
   const id = randomId("ev");
   const t = now();
-  await env.DB.prepare(
+  // Check and enqueue in one SQLite statement, including simultaneous webhook retries.
+  const inserted = await env.DB.prepare(
     `INSERT INTO autonomous_events (
       id, source_type, source_id, user_id, chat_id, dedup_hash, urgency, title, summary, payload_json, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?
+      WHERE NOT EXISTS (${DUPLICATE_EVENT_SQL})`
   ).bind(
     id,
     ev.sourceType,
@@ -1002,8 +959,9 @@ async function enqueueAutonomousEvent(env, ev) {
     truncate(ev.title || "", 160),
     truncate(ev.summary || "", 1000),
     JSON.stringify(ev.payload || {}).slice(0, 16000),
-    t
+    t, ev.sourceId, ev.dedupHash, t - Math.max(60, ev.dedupWindowSec || DEFAULT_DEDUP_WINDOW_SEC)
   ).run();
+  if (!inserted.meta.changes) return { queued: false, deduped: true };
   return { queued: true, deduped: false, id };
 }
 
@@ -1078,7 +1036,7 @@ async function ingestWebhook(env, watcherId, { rawBody = "", headers = {}, query
     }
   }
 
-  const dedupHash = sha256Hex(`wh:${watcherId}:${rawBody.slice(0, 4096)}`);
+  const dedupHash = sha256Hex(`wh:${watcherId}:${rawBody}`);
   const evTitle = parsed?.event || parsed?.action || parsed?.title || `Webhook: ${watcher.name}`;
   const evSummary = parsed
     ? truncate(JSON.stringify(parsed), 800)
@@ -1098,8 +1056,8 @@ async function ingestWebhook(env, watcherId, { rawBody = "", headers = {}, query
 
   const t = now();
   await env.DB.prepare(
-    "UPDATE watchers SET last_checked_at = ?, last_triggered_at = ?, trigger_count = trigger_count + 1, last_hash = ?, updated_at = ? WHERE id = ?"
-  ).bind(t, t, dedupHash, t, watcher.id).run();
+    "UPDATE watchers SET last_checked_at = ?, last_triggered_at = ?, trigger_count = trigger_count + ?, last_hash = ?, updated_at = ? WHERE id = ?"
+  ).bind(t, t, enq.queued ? 1 : 0, dedupHash, t, watcher.id).run();
 
   void logEvent(env, { type: "webhook_received", actor: watcher.user_id, detail: { id: watcher.id, queued: enq.queued, deduped: enq.deduped } });
   return { status: 202, ok: true, queued: enq.queued, deduped: enq.deduped, eventId: enq.id || null };
@@ -1116,38 +1074,67 @@ async function enqueueDigestItem(env, { userId, chatId, sourceLabel, title, body
   ).bind(userId, chatId, truncate(sourceLabel, 80), truncate(title, 140), truncate(body, 2000), urgency, now()).run();
 }
 
+// The portable runtime has one process per database. Manual requests and
+// concurrent heartbeat/webhook ticks share the same in-flight destination.
+const digestRuns = new WeakMap();
+
 async function flushDigestForUser(env, userId, chatId, { force = false } = {}) {
   await ensureAutonomousSchema(env);
-  const rows = await env.DB.prepare(
-    "SELECT id, source_label, title, body, urgency, created_at FROM digest_queue WHERE user_id = ? AND flushed_at IS NULL ORDER BY created_at ASC LIMIT 25"
-  ).bind(userId).all();
-  const items = rows.results || [];
-  if (!items.length) return { flushed: 0 };
+  const target = chatId || userId;
+  const key = `digest:last:${userId}:${target}`;
+  const db = env.DB.schemaIdentity ?? env.DB;
+  if (!digestRuns.has(db)) digestRuns.set(db, new Set());
+  const running = digestRuns.get(db);
+  if (running.has(key)) return { flushed: 0, busy: true };
+  running.add(key);
+  try {
+    const prefs = await getAutonomyPrefs(env, userId, target);
+    const clock = getLocalClock(now(), prefs.timezone);
+    const today = Number(clock.dayKey.replaceAll("-", ""));
+    if (!force) {
+      const last = await env.DB.prepare("SELECT value FROM counters WHERE key=?").bind(key).first();
+      if (last?.value === today) return { flushed: 0 };
+    }
+    const rows = await env.DB.prepare(
+      `SELECT id, source_label, title, body, urgency FROM digest_queue
+       WHERE user_id=? AND chat_id=? AND flushed_at IS NULL ORDER BY created_at, id LIMIT 26`
+    ).bind(userId, target).all();
+    const items = rows.results.slice(0, 25);
+    if (!items.length) return { flushed: 0 };
 
-  const targetChat = chatId || userId;
-  const lines = items.map((it, i) => {
-    const icon = it.urgency === "urgent" ? "🔴" : "🔹";
-    const src = it.source_label ? ` <i>[${escHtml(it.source_label)}]</i>` : "";
-    return `${i + 1}. ${icon} <b>${escHtml(it.title || "Update")}</b>${src}\n${escHtml(truncate(it.body, 320))}`;
-  });
-  const html = `🌅 <b>خلاصهٔ هوشمند ۲۴/۷ (${items.length} مورد)</b>\n\n${lines.join("\n\n")}`;
-
-  await sendRichMessage(env, targetChat, { html, is_rtl: true }).catch(async () => {
-    await sendMessage(env, targetChat, html, { parse_mode: "HTML", link_preview_options: { is_disabled: true } });
-  });
-
-  const t = now();
-  const ids = items.map((i) => i.id);
-  for (const id of ids) {
-    await env.DB.prepare("UPDATE digest_queue SET flushed_at = ? WHERE id = ?").bind(t, id).run();
+    // Bound the escaped HTML, keep items intact and acknowledge each page
+    // only after delivery. A failed page and the rest remain queued.
+    const header = `🌅 <b>خلاصهٔ روزانه (${items.length} مورد)</b>\n`;
+    let html = header;
+    let ids = [];
+    async function sendPage() {
+      await sendMessage(env, target, html, { link_preview_options: { is_disabled: true } });
+      await env.DB.prepare(
+        `UPDATE digest_queue SET flushed_at=? WHERE id IN (${ids.map(() => "?").join(",")})`
+      ).bind(now(), ...ids).run();
+      html = header;
+      ids = [];
+    }
+    for (const [i, item] of items.entries()) {
+      const icon = item.urgency === "urgent" ? "🔴" : "🔹";
+      const src = item.source_label ? ` <i>[${escHtml(item.source_label)}]</i>` : "";
+      const line = `\n${i + 1}. ${icon} <b>${escHtml(item.title || "Update")}</b>${src}\n${escHtml(truncate(item.body, 320))}\n`;
+      if (ids.length && html.length + line.length > 4000) await sendPage();
+      html += line;
+      ids.push(item.id);
+    }
+    await sendPage();
+    if (!force && rows.results.length <= items.length) {
+      await env.DB.prepare(
+        `INSERT INTO counters (key,value,window) VALUES (?,?,?)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, window=excluded.window`
+      ).bind(key, today, now()).run();
+    }
+    void logEvent(env, { type: "digest_flushed", actor: userId, detail: { count: items.length, force } });
+    return { flushed: items.length };
+  } finally {
+    running.delete(key);
   }
-  const prefs = await getAutonomyPrefs(env, userId, targetChat);
-  const { dayKey } = getLocalClock(t, prefs.timezone);
-  if (!force) {
-    await saveAutonomyPrefs(env, userId, targetChat, { last_digest_day: dayKey });
-  }
-  void logEvent(env, { type: "digest_flushed", actor: userId, detail: { count: items.length, force } });
-  return { flushed: items.length };
 }
 
 async function flushDueDigests(env) {
@@ -1163,7 +1150,7 @@ async function flushDueDigests(env) {
     const targetMin = parseHHMM(prefs.digest_time || "08:30");
     if (targetMin === null) continue;
     const clock = getLocalClock(t, prefs.timezone);
-    if (prefs.last_digest_day === clock.dayKey) continue;
+    if (isInQuietHours(t, prefs.timezone, prefs.quiet_start, prefs.quiet_end)) continue;
     if (clock.minutes >= targetMin) {
       const r = await flushDigestForUser(env, row.user_id, row.chat_id, { force: false }).catch(() => ({ flushed: 0 }));
       totalFlushed += r.flushed;
@@ -1202,7 +1189,7 @@ async function processAutonomousEvent(env, ev, { agentRunner = defaultAgentRunne
   if (!budget.ok) {
     // Graceful fallback: deliver deterministic zero-token sensor alert directly instead of calling LLM!
     const fallbackHtml = `🔔 <b>${escHtml(ev.title || "Autonomous Alert")}</b>\n${escHtml(truncate(ev.summary, 600))}\n\n<i>⚠️ سقف توکن پس‌زمینه روزانه پر شده (${budget.used}/${budget.cap}) — هشدار مستقیم بدون مصرف توکن ارسال شد.</i>`;
-    await sendMessage(env, ev.chat_id, fallbackHtml, { parse_mode: "HTML", link_preview_options: { is_disabled: true } }).catch(() => {});
+    await sendMessage(env, ev.chat_id, fallbackHtml, { parse_mode: "HTML", link_preview_options: { is_disabled: true } });
     await env.DB.prepare("UPDATE autonomous_events SET status = 'delivered', result_note = 'budget_cap_direct_alert', processed_at = ? WHERE id = ?")
       .bind(t, ev.id).run();
     return { outcome: "budget_fallback" };
@@ -1257,7 +1244,7 @@ async function runMissionStep(env, mission, { agentRunner = defaultAgentRunner }
   const { dayKey } = getLocalClock(t, prefs.timezone);
   const runsToday = mission.last_run_day === dayKey ? Number(mission.runs_today || 0) : 0;
   const schedule = jsonTry(mission.schedule_json, { interval_min: 60 });
-  const nextAt = computeNext(schedule, t + 5, prefs.timezone) || (t + 3600);
+  const nextAt = computeNext(schedule, t, prefs.timezone) || (t + 3600);
 
   if (runsToday >= (Number(mission.max_runs_per_day) || 12)) {
     await env.DB.prepare("UPDATE missions SET next_run_at = ?, updated_at = ? WHERE id = ?").bind(nextAt, t, mission.id).run();
@@ -1275,10 +1262,12 @@ async function runMissionStep(env, mission, { agentRunner = defaultAgentRunner }
     return { outcome: "budget_capped" };
   }
 
-  // Advance schedule atomically before running to prevent double execution
-  await env.DB.prepare(
-    "UPDATE missions SET last_run_at = ?, next_run_at = ?, runs_today = ?, last_run_day = ?, updated_at = ? WHERE id = ?"
-  ).bind(t, nextAt, runsToday + 1, dayKey, t, mission.id).run();
+  // A concurrent heartbeat may already have consumed this occurrence.
+  const claim = await env.DB.prepare(
+    `UPDATE missions SET last_run_at=?, next_run_at=?, runs_today=?, last_run_day=?, updated_at=?
+     WHERE id=? AND status='active' AND next_run_at=? AND runs_today=?`
+  ).bind(t, nextAt, runsToday + 1, dayKey, t, mission.id, mission.next_run_at, mission.runs_today).run();
+  if (!claim.meta?.changes) return { outcome: "skipped" };
 
   const missionPrompt = [
     `LONG-HORIZON AUTONOMOUS MISSION [${mission.id}]: ${mission.title}`,
@@ -1311,7 +1300,7 @@ async function runMissionStep(env, mission, { agentRunner = defaultAgentRunner }
     const tripped = errs >= MAX_CONSECUTIVE_ERRORS;
     const msg = e instanceof Error ? e.message : String(e);
     await env.DB.prepare(
-      "UPDATE missions SET consecutive_errors = ?, last_error = ?, status = ?, updated_at = ? WHERE id = ?"
+      "UPDATE missions SET consecutive_errors = ?, last_error = ?, status = ?, updated_at = ? WHERE id = ? AND status='active'"
     ).bind(errs, msg.slice(0, 300), tripped ? "paused" : "active", now(), mission.id).run();
     if (tripped) {
       void notifyAdmin(env, `⚡ Mission <code>${escHtml(mission.id)}</code> auto-paused after ${errs} errors: <code>${escHtml(msg.slice(0, 180))}</code>`);
@@ -1328,8 +1317,8 @@ async function autonomousTick(env, opts = {}) {
   await ensureAutonomousSchema(env);
   const startedMs = Date.now();
   const budgetMs = Math.max(3000, Math.min(25000, Number(opts.budgetMs) || 14000));
-  const maxWatchers = Math.max(1, Math.min(20, Number(opts.maxWatchers) || 8));
-  const maxEvents = Math.max(1, Math.min(5, Number(opts.maxEvents) || 2));
+  const maxWatchers = Math.max(0, Math.min(20, Number(opts.maxWatchers ?? 8)));
+  const maxEvents = Math.max(0, Math.min(5, Number(opts.maxEvents ?? 2)));
   const maxMissions = Math.max(0, Math.min(3, Number(opts.maxMissions ?? 1)));
   const fetcher = opts.fetcher || safeFetch;
   const agentRunner = opts.agentRunner || defaultAgentRunner;

@@ -620,20 +620,20 @@ async function userAuthorityOver(env, chatId, userId) {
     return null;
   }
 }
-async function liveAuthorityStillValid(env, chatId, userId) {
+async function liveAuthorityStillValid(env, chatId, userId, { fresh = false } = {}) {
   if (!userId) return { ok: false, at: 0 };
   const key = chatId + ":" + userId;
   const nowMs = Date.now();
-  const ttlMs = Math.max(0, Number(env.JINX_LIVE_AUTH_TTL_MS) || 45e3);
+  const ttlMs = Math.max(0, Number(env.JINX_LIVE_AUTH_TTL_MS ?? 45e3));
   const hit = liveAuthCache.get(key);
-  if (hit && hit.ok && nowMs - hit.at < ttlMs) return hit;
+  if (!fresh && hit && hit.ok && nowMs - hit.at < ttlMs) return hit;
   const ok = await userAuthorityOver(env, chatId, userId) !== null;
   const rec = { ok, at: nowMs };
   if (liveAuthCache.size > 512) liveAuthCache.clear();
   liveAuthCache.set(key, rec);
   return rec;
 }
-async function ensureManageable(env, chatId, userId, isOwner, need) {
+async function ensureManageable(env, chatId, userId, isOwner, need, options) {
   const bot = await botMembershipIn(env, chatId);
   if (!bot) {
     return { ok: false, error: `I am not a member of chat ${chatId} (or it is not visible to me), so I cannot act on it.` };
@@ -653,7 +653,7 @@ async function ensureManageable(env, chatId, userId, isOwner, need) {
   if (need === "post" && !postOk) {
     return { ok: false, error: `I cannot post there: the "post messages" right is switched OFF for me \u2014 ask the user to enable it in the channel's admin settings.` };
   }
-  const adminOverride = /^1|true|yes$/i.test(String(env.JINX_ADMIN_ALL_CHATS || ""));
+  const adminOverride = /^(1|true|yes)$/i.test(String(env.JINX_ADMIN_ALL_CHATS || ""));
   if (!isOwner || !adminOverride) {
     const secAuth = await JinxSec.chatAuthority(env, chatId, userId);
     const registered = secAuth !== null || await JinxSec.chatRegistered(env, chatId);
@@ -666,7 +666,7 @@ async function ensureManageable(env, chatId, userId, isOwner, need) {
           error: `Backend access list: user ${userId} is not authorized for ${needManage ? "managing" : "posting to"} chat ${chatId}. Only the person who added the bot to this chat, or someone they explicitly granted access to, may direct it.`
         };
       }
-      const live = await liveAuthorityStillValid(env, chatId, userId);
+      const live = await liveAuthorityStillValid(env, chatId, userId, options);
       if (!live.ok) {
         return {
           ok: false,
@@ -3104,9 +3104,10 @@ var init_web = __esm({
 });
 
 // src/security/jinx-identity.js
-var JinxIdentity;
+var import_node_crypto, JinxIdentity;
 var init_jinx_identity = __esm({
   "src/security/jinx-identity.js"() {
+    import_node_crypto = __toESM(require("node:crypto"));
     JinxIdentity = (function() {
       var __exports = {};
       var __brand = () => process.env.JINX_BRAND_NAME || "Jinx Harness";
@@ -3114,7 +3115,7 @@ var init_jinx_identity = __esm({
       var __alias = () => process.env.JINX_ALIAS || process.env.JINX_MODEL || __brand();
       var __e = {
         i: function() {
-          return require("node:crypto");
+          return import_node_crypto.default;
         },
         v: function() {
         },
@@ -5607,7 +5608,7 @@ ${p}` : p;
 }
 function sha256Hex(input) {
   try {
-    return (0, import_node_crypto.createHash)("sha256").update(input).digest("hex");
+    return (0, import_node_crypto2.createHash)("sha256").update(input).digest("hex");
   } catch {
   }
   const s = typeof input === "string" ? input : u8ToLatin(input);
@@ -6258,11 +6259,11 @@ async function buildAmbientArchiveSummary(env, { chatId, userId = null, limit = 
     return [];
   }
 }
-var import_node_zlib, import_node_crypto, MAX_INGEST_BYTES, MAX_CHUNKS_PER_DOC, VECTOR_DIM, SCHEMA_DONE, FTS5_STATE, PERSIAN_DIGITS, ARABIC_DIGITS, STOPWORDS, CONCEPT_CLUSTERS, CONCEPT_LOOKUP, LEGAL_OR_SECTION_RE;
+var import_node_zlib, import_node_crypto2, MAX_INGEST_BYTES, MAX_CHUNKS_PER_DOC, VECTOR_DIM, SCHEMA_DONE, FTS5_STATE, PERSIAN_DIGITS, ARABIC_DIGITS, STOPWORDS, CONCEPT_CLUSTERS, CONCEPT_LOOKUP, LEGAL_OR_SECTION_RE;
 var init_knowledge = __esm({
   "src/lib/knowledge.js"() {
     import_node_zlib = require("node:zlib");
-    import_node_crypto = require("node:crypto");
+    import_node_crypto2 = require("node:crypto");
     init_util();
     MAX_INGEST_BYTES = 20 * 1024 * 1024;
     MAX_CHUNKS_PER_DOC = 1800;
@@ -8462,13 +8463,6 @@ var init_compact = __esm({
 });
 
 // src/lib/format.js
-var format_exports = {};
-__export(format_exports, {
-  isRtlText: () => isRtlText,
-  isStandaloneOccurrence: () => isStandaloneOccurrence,
-  mdToTgHtml: () => mdToTgHtml,
-  premiumize: () => premiumize
-});
 function mdToTgHtml(md) {
   if (!md) return "";
   const codeBlocks = [];
@@ -8609,20 +8603,6 @@ var init_format = __esm({
     init_util();
     EDGE_BEFORE = /^[\u0002\s(\[{"'«“„'’…\-–—>|*•#>]$/;
     EDGE_AFTER = /^[\u0002\s)\]}."'»”‚…!?;:،؛,\-–—|<]$/;
-  }
-});
-
-// src/lib/kick.js
-function kickEngine(env) {
-  try {
-    if (!env.ENGINE) return;
-    void env.ENGINE.get(env.ENGINE.idFromName("main")).fetch("https://engine.internal/kick", { method: "POST" }).catch(() => {
-    });
-  } catch {
-  }
-}
-var init_kick = __esm({
-  "src/lib/kick.js"() {
   }
 });
 
@@ -12018,267 +11998,104 @@ var init_agents = __esm({
   }
 });
 
-// src/tools/schedule.js
-var schedule_exports = {};
-__export(schedule_exports, {
-  advanceRecurring: () => advanceRecurring,
-  computeNext: () => computeNext,
-  scheduleTools: () => scheduleTools
-});
-function wallParts(tz, atSec) {
-  try {
-    const fmt = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz,
-      weekday: "short",
-      hour: "numeric",
-      minute: "numeric",
-      hour12: false
+// src/lib/schedule.js
+function asciiDigits(s) {
+  return String(s).replace(/[۰-۹٠-٩]/g, (d) => String(d.charCodeAt(0) & 15));
+}
+function parseHHMM(s) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(asciiDigits(s).trim());
+  if (!match || +match[1] > 23 || +match[2] > 59) return null;
+  return +match[1] * 60 + +match[2];
+}
+function wallTime(sec, zone) {
+  let fmt = formats.get(zone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-GB", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23"
     });
-    const parts = fmt.formatToParts(new Date(atSec * 1e3));
-    const get = (t) => parts.find((p) => p.type === t)?.value;
-    const wd = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
-    let hour = parseInt(get("hour") || "0", 10);
-    if (hour === 24) hour = 0;
-    return { dow: wd[get("weekday") || "Mon"] ?? 1, hour, minute: parseInt(get("minute") || "0", 10) };
+    if (formats.size >= 32) formats.delete(formats.keys().next().value);
+    formats.set(zone, fmt);
+  }
+  const parts = {};
+  for (const { type, value } of fmt.formatToParts(sec * 1e3)) {
+    if (type !== "literal") parts[type] = Number(value);
+  }
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second) / 1e3;
+}
+function getLocalClock(atSec, tz) {
+  let local;
+  try {
+    local = wallTime(atSec, tz || DEFAULT_ZONE);
   } catch {
-    return { dow: 1, hour: 0, minute: 0 };
+    local = atSec;
   }
+  const iso = new Date(local * 1e3).toISOString();
+  const hhmm = iso.slice(11, 16);
+  return { minutes: parseHHMM(hhmm), dayKey: iso.slice(0, 10), hhmm };
 }
-function nextOccurrence(tz, fromSec, timeHHMM, dow) {
-  const [h, m] = String(timeHHMM).split(":").map((n) => parseInt(n, 10) || 0);
-  const wp = wallParts(tz, fromSec);
-  const nowMin = wp.hour * 60 + wp.minute;
-  const tMin = h * 60 + m;
-  if (dow == null) {
-    let delta = ((tMin - nowMin) % 1440 + 1440) % 1440;
-    if (delta < 2) delta += 1440;
-    return fromSec + delta * 60 + 30;
-  }
-  for (let d = 0; d < 8; d++) {
-    const candidateDow = (wp.dow - 1 + d) % 7 + 1;
-    if (candidateDow !== dow) continue;
-    if (d === 0 && tMin > nowMin + 1) return fromSec + (tMin - nowMin) * 60 + 30;
-    if (d > 0) return fromSec + d * 86400 + (tMin - nowMin) * 60 + 30;
-  }
-  return fromSec + 7 * 86400;
-}
-function computeNext(when, fromSec, tz) {
-  if (!when || typeof when !== "object") return null;
-  if (typeof when.unix === "number" && when.unix > fromSec + 30) return Math.round(when.unix);
-  if (typeof when.delay_sec === "number" && when.delay_sec > 0) return fromSec + Math.max(MIN_DELAY_SEC, Math.round(when.delay_sec));
-  if (typeof when.interval_min === "number" && when.interval_min > 0) {
-    return fromSec + Math.max(MIN_INTERVAL_SEC, Math.round(when.interval_min * 60));
-  }
-  if (typeof when.daily === "string" && /^\d{1,2}:\d{2}$/.test(when.daily)) {
-    return nextOccurrence(tz, fromSec, when.daily);
-  }
-  if (when.weekly && typeof when.weekly === "object" && /^\d{1,2}:\d{2}$/.test(String(when.weekly.time || ""))) {
-    const dow = Number(when.weekly.dow ?? when.weekly.day ?? 1) || 1;
-    return nextOccurrence(tz, fromSec, String(when.weekly.time), Math.min(7, Math.max(1, dow)));
+function nextOccurrence(zone, from, clock, dow) {
+  const minutes = parseHHMM(clock);
+  if (minutes === null) return null;
+  const midnight = Math.floor(wallTime(from, zone) / DAY) * DAY;
+  const today = new Date(midnight * 1e3).getUTCDay() || 7;
+  const days = dow ? (dow - today + 7) % 7 : 0;
+  let target = midnight + days * DAY + minutes * 60;
+  for (let i = 0; i < 3; i++, target += (dow ? 7 : 1) * DAY) {
+    let first = Infinity;
+    for (const sample of [target - DAY, target + DAY]) {
+      const candidate = target - (wallTime(sample, zone) - sample);
+      if (candidate < first && wallTime(candidate, zone) === target) first = candidate;
+    }
+    if (Number.isFinite(first) && first > from) return first;
   }
   return null;
+}
+function computeNext(when, fromSec, tz = DEFAULT_ZONE) {
+  if (!when || typeof when !== "object" || !Number.isSafeInteger(fromSec)) return null;
+  const fields = ["unix", "delay_sec", "interval_min", "daily", "weekly"].filter((k) => when[k] != null);
+  if (fields.length !== 1) return null;
+  const key = fields[0];
+  const value = when[key];
+  if (key === "daily" || key === "weekly") {
+    const weekly = key === "weekly";
+    const dow = weekly ? Number(value.dow ?? value.day) : null;
+    if (weekly && (!Number.isInteger(dow) || dow < 1 || dow > 7)) return null;
+    const time = weekly ? value.time : value;
+    if (typeof time !== "string") return null;
+    try {
+      return nextOccurrence(tz, fromSec, time, dow);
+    } catch (e) {
+      if (e instanceof RangeError) return null;
+      throw e;
+    }
+  }
+  if (!Number.isFinite(value) || value <= 0) return null;
+  let at;
+  if (key === "unix") at = Math.round(value);
+  if (key === "delay_sec") at = fromSec + Math.max(5, Math.round(value));
+  if (key === "interval_min") at = fromSec + Math.max(60, Math.round(value * 60));
+  return at > fromSec && at <= 864e10 ? at : null;
 }
 function isRecurring(when) {
   return !!(when && (when.daily || when.weekly || when.interval_min));
 }
 function advanceRecurring(task, firedAt, tz) {
   const when = task.payload?.when ?? task.payload?.schedule;
-  if (!isRecurring(when)) return null;
-  if (when.interval_min) return firedAt + Math.max(MIN_INTERVAL_SEC, Math.round(when.interval_min * 60));
-  return computeNext(when, firedAt + 60, tz);
+  return isRecurring(when) ? computeNext(when, firedAt, tz) : null;
 }
-var MIN_INTERVAL_SEC, MIN_DELAY_SEC, scheduleTools;
+var DAY, DEFAULT_ZONE, formats;
 var init_schedule = __esm({
-  "src/tools/schedule.js"() {
-    init_channels();
-    init_kick();
-    init_util();
-    MIN_INTERVAL_SEC = 60;
-    MIN_DELAY_SEC = 5;
-    scheduleTools = [
-      {
-        meta: {
-          name: "set_reminder",
-          group: "schedule",
-          emoji: "\u23F0",
-          spec: {
-            type: "function",
-            function: {
-              name: "set_reminder",
-              description: 'Schedule a reminder/message for a chat. `when` is one of: {unix: <epoch seconds>} for one-shot, {delay_sec}, {daily: "HH:MM"} (bot timezone, recurs), {weekly: {dow: 1-7 (Mon=1), time: "HH:MM"}} (recurs), {interval_min} (recurs). Compute unix yourself from CURRENT_TIME. Always confirm the exact time to the user in their language. Optional chat_id: deliver into a DIFFERENT chat \u2014 e.g. the user\u2019s channel (cron-style scheduled channel posts): pass the channel id from verify_channel; the gate requires the requesting user to manage that chat (or you to be the bot owner).',
-              parameters: {
-                type: "object",
-                properties: {
-                  when: { type: "object", description: "Schedule spec (see description)" },
-                  message: { type: "string", description: "Message to deliver when the reminder fires" },
-                  chat_id: { type: "integer", description: "Optional delivery target (e.g. the user\u2019s channel id from verify_channel). Default: this chat." }
-                },
-                required: ["when", "message"]
-              }
-            }
-          }
-        },
-        handler: async (ctx, args) => {
-          if (ctx.source === "guest") {
-            return { error: "Guest chats cannot schedule tasks \u2014 ask the user to open a private chat with the bot first." };
-          }
-          const tz = ctx.env.TIMEZONE || "Asia/Tehran";
-          const runAt = computeNext(args.when, now(), tz);
-          if (!runAt) return { error: "Invalid or past `when`. Provide {unix}, {delay_sec}, {daily}, {weekly} or {interval_min}." };
-          const message = String(args.message || "").trim();
-          if (!message) return { error: "message required" };
-          const recurring = isRecurring(args.when);
-          const originChatId = ctx.chat.id;
-          let targetChatId = originChatId;
-          const wanted = Number(args.chat_id) || 0;
-          if (wanted && wanted !== originChatId) {
-            const gate = await ensureManageable(ctx.env, wanted, ctx.user?.id ?? 0, !!ctx.admin, "post");
-            if (!gate.ok) return { error: gate.error };
-            targetChatId = wanted;
-          }
-          const r = await ctx.env.DB.prepare(
-            `INSERT INTO tasks (type, chat_id, user_id, payload, status, run_at, created_at)
-     VALUES ('reminder', ?, ?, ?, 'pending', ?, ?) RETURNING id`
-          ).bind(originChatId, ctx.user?.id ?? null, JSON.stringify({ message, when: args.when, recurring, ...targetChatId !== originChatId ? { target_chat_id: targetChatId } : {} }), runAt, now()).first();
-          kickEngine(ctx.env);
-          return {
-            task_id: r?.id,
-            type: "reminder",
-            deliver_to: targetChatId,
-            deliver_to_is_channel: targetChatId !== originChatId,
-            run_at: runAt,
-            run_at_iso: new Date(runAt * 1e3).toISOString(),
-            timezone: tz,
-            recurring
-          };
-        }
-      },
-      {
-        meta: {
-          name: "create_job",
-          group: "schedule",
-          emoji: "\u{1F916}",
-          spec: {
-            type: "function",
-            function: {
-              name: "create_job",
-              description: "Create a 24/7 autonomous background job: at each scheduled time, YOU (the AI) wake up with full tool access and pursue the goal, then report to the chat. `when` follows the same spec as set_reminder (daily/weekly/interval/unix). Use for monitoring, digests, research pipelines, any recurring work.",
-              parameters: {
-                type: "object",
-                properties: {
-                  goal: { type: "string", description: "What to accomplish on each wake-up" },
-                  when: { type: "object", description: 'Schedule spec: {daily:"HH:MM"} | {weekly:{dow,time}} | {interval_min} | {unix}' },
-                  budget_iterations: { type: "integer", description: "Max agent steps per wake-up (default 8)" }
-                },
-                required: ["goal", "when"]
-              }
-            }
-          }
-        },
-        handler: async (ctx, args) => {
-          if (ctx.source === "guest") {
-            return { error: "Guest chats cannot create background jobs \u2014 ask the user to open a private chat with the bot first." };
-          }
-          const tz = ctx.env.TIMEZONE || "Asia/Tehran";
-          const runAt = computeNext(args.when, now(), tz);
-          if (!runAt) return { error: "Invalid or past `when`." };
-          const goal = String(args.goal || "").trim();
-          if (!goal) return { error: "goal required" };
-          const payload = {
-            goal,
-            when: args.when,
-            recurring: isRecurring(args.when),
-            history: [],
-            budget: Math.min(25, Math.max(2, Number(args.budget_iterations) || 8))
-          };
-          const r = await ctx.env.DB.prepare(
-            `INSERT INTO tasks (type, chat_id, user_id, payload, status, run_at, created_at)
-     VALUES ('job', ?, ?, ?, 'pending', ?, ?) RETURNING id`
-          ).bind(ctx.chat.id, ctx.user?.id ?? null, JSON.stringify(payload), runAt, now()).first();
-          kickEngine(ctx.env);
-          return {
-            task_id: r?.id,
-            type: "job",
-            run_at: runAt,
-            run_at_iso: new Date(runAt * 1e3).toISOString(),
-            timezone: tz,
-            recurring: payload.recurring
-          };
-        }
-      },
-      {
-        meta: {
-          name: "list_tasks",
-          group: "schedule",
-          emoji: "\u{1F4CB}",
-          spec: {
-            type: "function",
-            function: {
-              name: "list_tasks",
-              description: "List scheduled tasks (reminders + jobs) for this chat with their next run time, delivery target and status.",
-              parameters: {
-                type: "object",
-                properties: {
-                  include_done: { type: "boolean", description: "Include finished/cancelled (default false)" }
-                }
-              }
-            }
-          }
-        },
-        handler: async (ctx, args) => {
-          const statusFilter = args.include_done ? "" : "AND status IN ('pending','running')";
-          const rows2 = await ctx.env.DB.prepare(
-            `SELECT id, type, status, run_at, payload FROM tasks
-     WHERE chat_id = ? ${statusFilter} ORDER BY run_at ASC LIMIT 20`
-          ).bind(ctx.chat.id).all();
-          return {
-            tasks: (rows2.results || []).map((t) => {
-              let p = {};
-              try {
-                p = JSON.parse(t.payload);
-              } catch {
-              }
-              return {
-                id: t.id,
-                type: t.type,
-                status: t.status,
-                next_run: new Date(t.run_at * 1e3).toISOString(),
-                deliver_to: p.target_chat_id || t.chat_id,
-                detail: t.type === "reminder" ? String(p.message || "").slice(0, 120) : String(p.goal || "").slice(0, 120)
-              };
-            })
-          };
-        }
-      },
-      {
-        meta: {
-          name: "cancel_task",
-          group: "schedule",
-          emoji: "\u{1F5D1}",
-          spec: {
-            type: "function",
-            function: {
-              name: "cancel_task",
-              description: "Cancel a scheduled task (reminder or job) by its id.",
-              parameters: {
-                type: "object",
-                properties: { id: { type: "integer", description: "Task id from list_tasks" } },
-                required: ["id"]
-              }
-            }
-          }
-        },
-        handler: async (ctx, args) => {
-          const id = Number(args.id);
-          if (!id) return { error: "id required" };
-          const r = await ctx.env.DB.prepare(
-            `UPDATE tasks SET status = 'cancelled', finished_at = ?
-     WHERE id = ? AND status IN ('pending','running') AND (? OR chat_id = ?)`
-          ).bind(now(), id, ctx.admin ? 1 : 0, ctx.chat.id).run();
-          return { cancelled: !!r.meta.changes, id };
-        }
-      }
-    ];
+  "src/lib/schedule.js"() {
+    DAY = 86400;
+    DEFAULT_ZONE = "Asia/Tehran";
+    formats = /* @__PURE__ */ new Map();
   }
 });
 
@@ -12288,25 +12105,25 @@ async function defaultAgentRunner(env, req) {
   return runAgent2(env, req);
 }
 function randomId(prefix = "id") {
-  return `${prefix}_${import_node_crypto2.default.randomBytes(6).toString("hex")}`;
+  return `${prefix}_${import_node_crypto3.default.randomBytes(6).toString("hex")}`;
 }
 function sha256Hex2(input) {
-  return import_node_crypto2.default.createHash("sha256").update(String(input ?? "")).digest("hex");
+  return import_node_crypto3.default.createHash("sha256").update(String(input ?? "")).digest("hex");
 }
 function constantTimeEq(a, b) {
   const sa = String(a ?? "");
   const sb = String(b ?? "");
   if (!sa || !sb) return false;
-  const ha = import_node_crypto2.default.createHash("sha256").update(sa).digest();
-  const hb = import_node_crypto2.default.createHash("sha256").update(sb).digest();
-  return ha.length === hb.length && import_node_crypto2.default.timingSafeEqual(ha, hb);
+  const ha = import_node_crypto3.default.createHash("sha256").update(sa).digest();
+  const hb = import_node_crypto3.default.createHash("sha256").update(sb).digest();
+  return ha.length === hb.length && import_node_crypto3.default.timingSafeEqual(ha, hb);
 }
 function resolveHeartbeatToken(env) {
   const explicit = String(env?.JINX_HEARTBEAT_TOKEN || "").trim();
   if (explicit) return explicit;
   const base = String(env?.WEBHOOK_SECRET || "").trim();
   if (!base) return "";
-  return "hb_" + import_node_crypto2.default.createHmac("sha256", base).update("jinx:heartbeat:v1").digest("hex").slice(0, 32);
+  return "hb_" + import_node_crypto3.default.createHmac("sha256", base).update("jinx:heartbeat:v1").digest("hex").slice(0, 32);
 }
 function verifyHeartbeatToken(env, given) {
   const expected = resolveHeartbeatToken(env);
@@ -12559,42 +12376,6 @@ function parseFeedItems(xml) {
   }
   return items;
 }
-function parseHHMM(s) {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || "").trim());
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
-  return h * 60 + min;
-}
-function getLocalClock(atSec, tz) {
-  try {
-    const d = new Date(atSec * 1e3);
-    const fmt = new Intl.DateTimeFormat("en-CA", {
-      timeZone: tz || "Asia/Tehran",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false
-    });
-    const parts = fmt.formatToParts(d);
-    const get = (t) => parts.find((p) => p.type === t)?.value || "00";
-    let h = parseInt(get("hour"), 10);
-    if (h === 24) h = 0;
-    const min = parseInt(get("minute"), 10);
-    const dayKey = `${get("year")}-${get("month")}-${get("day")}`;
-    return { minutes: h * 60 + min, dayKey, hhmm: `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}` };
-  } catch {
-    const d = new Date(atSec * 1e3);
-    return {
-      minutes: d.getUTCHours() * 60 + d.getUTCMinutes(),
-      dayKey: d.toISOString().slice(0, 10),
-      hhmm: d.toISOString().slice(11, 16)
-    };
-  }
-}
 function isInQuietHours(atSec, tz, startHHMM, endHHMM) {
   const start = parseHHMM(startHHMM);
   const end = parseHHMM(endHHMM);
@@ -12712,16 +12493,6 @@ async function checkBackgroundTokenBudget(env, userId) {
     remaining: Math.max(0, cap - used)
   };
 }
-async function isDuplicateEvent(env, sourceId, dedupHash, windowSec = DEFAULT_DEDUP_WINDOW_SEC) {
-  await ensureAutonomousSchema(env);
-  const since = now() - Math.max(60, windowSec);
-  const r = await env.DB.prepare(
-    `SELECT id FROM autonomous_events
-     WHERE source_id = ? AND dedup_hash = ? AND created_at >= ? AND status IN ('pending','processing','delivered','digest','silent')
-     LIMIT 1`
-  ).bind(sourceId, dedupHash, since).first().catch(() => null);
-  return !!r;
-}
 async function createWatcher(env, opts) {
   await ensureAutonomousSchema(env);
   const kind = String(opts.kind || "url").toLowerCase().trim();
@@ -12740,7 +12511,7 @@ async function createWatcher(env, opts) {
   const name = truncate(String(opts.name || targetUrl || `${kind} watcher`).trim(), 90);
   const intervalSec = kind === "webhook" ? 0 : Math.max(MIN_WATCHER_INTERVAL_SEC, Math.min(MAX_WATCHER_INTERVAL_SEC, Math.round(Number(opts.intervalSec) || (Number(opts.intervalMin) ? Number(opts.intervalMin) * 60 : 300))));
   const id = randomId("w");
-  const webhookSecret = kind === "webhook" ? "whsec_" + import_node_crypto2.default.randomBytes(24).toString("hex") : null;
+  const webhookSecret = kind === "webhook" ? "whsec_" + import_node_crypto3.default.randomBytes(24).toString("hex") : null;
   const t = now();
   const cfgObj = opts.config && typeof opts.config === "object" ? opts.config : {};
   const quietBypass = opts.quietBypass || kind === "uptime" ? 1 : 0;
@@ -12825,9 +12596,13 @@ async function createMission(env, opts) {
   const goal = String(opts.goal || "").trim().slice(0, 2e3);
   if (!goal) return { ok: false, error: "Mission goal is required." };
   const tz = opts.timezone || env?.TIMEZONE || "Asia/Tehran";
-  const schedule = opts.schedule && typeof opts.schedule === "object" ? opts.schedule : { interval_min: Math.max(15, Number(opts.intervalMin) || 60) };
+  const schedule = opts.schedule ?? { interval_min: Math.max(15, Number(opts.intervalMin) || 60) };
   const t = now();
-  const nextRunAt = opts.runImmediately ? t : computeNext(schedule, t, tz) || t + 3600;
+  const next = computeNext(schedule, t, tz);
+  if (!next || !isRecurring(schedule)) {
+    return { ok: false, error: "Provide a valid interval_min, daily or weekly mission schedule." };
+  }
+  const nextRunAt = opts.runImmediately ? t : next;
   const id = randomId("m");
   const expiresAt = opts.durationDays ? t + Math.round(Number(opts.durationDays) * 86400) : opts.expiresAt || null;
   const maxRunsPerDay = Math.max(1, Math.min(48, Number(opts.maxRunsPerDay) || 12));
@@ -13104,16 +12879,13 @@ async function recordWatcherFailure(env, watcher, errMsg) {
 }
 async function enqueueAutonomousEvent(env, ev) {
   await ensureAutonomousSchema(env);
-  const dup = await isDuplicateEvent(env, ev.sourceId, ev.dedupHash, ev.dedupWindowSec || DEFAULT_DEDUP_WINDOW_SEC);
-  if (dup) {
-    return { queued: false, deduped: true };
-  }
   const id = randomId("ev");
   const t = now();
-  await env.DB.prepare(
+  const inserted = await env.DB.prepare(
     `INSERT INTO autonomous_events (
       id, source_type, source_id, user_id, chat_id, dedup_hash, urgency, title, summary, payload_json, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?
+      WHERE NOT EXISTS (${DUPLICATE_EVENT_SQL})`
   ).bind(
     id,
     ev.sourceType,
@@ -13125,8 +12897,12 @@ async function enqueueAutonomousEvent(env, ev) {
     truncate(ev.title || "", 160),
     truncate(ev.summary || "", 1e3),
     JSON.stringify(ev.payload || {}).slice(0, 16e3),
-    t
+    t,
+    ev.sourceId,
+    ev.dedupHash,
+    t - Math.max(60, ev.dedupWindowSec || DEFAULT_DEDUP_WINDOW_SEC)
   ).run();
+  if (!inserted.meta.changes) return { queued: false, deduped: true };
   return { queued: true, deduped: false, id };
 }
 function verifyWebhookAuth(secret, rawBody, headers2 = {}, queryToken = "") {
@@ -13138,7 +12914,7 @@ function verifyWebhookAuth(secret, rawBody, headers2 = {}, queryToken = "") {
   const sig256 = h["x-hub-signature-256"] || h["x-webhook-signature-256"] || h["x-jinx-signature"] || "";
   if (sig256) {
     const cleanSig = sig256.replace(/^sha256=/i, "").trim().toLowerCase();
-    const expected = import_node_crypto2.default.createHmac("sha256", secret).update(rawBody || "").digest("hex").toLowerCase();
+    const expected = import_node_crypto3.default.createHmac("sha256", secret).update(rawBody || "").digest("hex").toLowerCase();
     return constantTimeEq(cleanSig, expected);
   }
   const directToken = h["x-webhook-token"] || h["x-jinx-token"] || (/^Bearer\s+/i.test(h.authorization || "") ? h.authorization.replace(/^Bearer\s+/i, "").trim() : "") || String(queryToken || "").trim();
@@ -13183,7 +12959,7 @@ async function ingestWebhook(env, watcherId, { rawBody = "", headers: headers2 =
       return { status: 200, ok: true, filtered: true, reason: "condition not matched" };
     }
   }
-  const dedupHash = sha256Hex2(`wh:${watcherId}:${rawBody.slice(0, 4096)}`);
+  const dedupHash = sha256Hex2(`wh:${watcherId}:${rawBody}`);
   const evTitle = parsed?.event || parsed?.action || parsed?.title || `Webhook: ${watcher.name}`;
   const evSummary = parsed ? truncate(JSON.stringify(parsed), 800) : truncate(String(rawBody || "(empty)"), 800);
   const enq = await enqueueAutonomousEvent(env, {
@@ -13199,8 +12975,8 @@ async function ingestWebhook(env, watcherId, { rawBody = "", headers: headers2 =
   });
   const t = now();
   await env.DB.prepare(
-    "UPDATE watchers SET last_checked_at = ?, last_triggered_at = ?, trigger_count = trigger_count + 1, last_hash = ?, updated_at = ? WHERE id = ?"
-  ).bind(t, t, dedupHash, t, watcher.id).run();
+    "UPDATE watchers SET last_checked_at = ?, last_triggered_at = ?, trigger_count = trigger_count + ?, last_hash = ?, updated_at = ? WHERE id = ?"
+  ).bind(t, t, enq.queued ? 1 : 0, dedupHash, t, watcher.id).run();
   void logEvent(env, { type: "webhook_received", actor: watcher.user_id, detail: { id: watcher.id, queued: enq.queued, deduped: enq.deduped } });
   return { status: 202, ok: true, queued: enq.queued, deduped: enq.deduped, eventId: enq.id || null };
 }
@@ -13212,36 +12988,62 @@ async function enqueueDigestItem(env, { userId, chatId, sourceLabel: sourceLabel
 }
 async function flushDigestForUser(env, userId, chatId, { force = false } = {}) {
   await ensureAutonomousSchema(env);
-  const rows2 = await env.DB.prepare(
-    "SELECT id, source_label, title, body, urgency, created_at FROM digest_queue WHERE user_id = ? AND flushed_at IS NULL ORDER BY created_at ASC LIMIT 25"
-  ).bind(userId).all();
-  const items = rows2.results || [];
-  if (!items.length) return { flushed: 0 };
-  const targetChat = chatId || userId;
-  const lines = items.map((it, i) => {
-    const icon = it.urgency === "urgent" ? "\u{1F534}" : "\u{1F539}";
-    const src = it.source_label ? ` <i>[${escHtml(it.source_label)}]</i>` : "";
-    return `${i + 1}. ${icon} <b>${escHtml(it.title || "Update")}</b>${src}
-${escHtml(truncate(it.body, 320))}`;
-  });
-  const html = `\u{1F305} <b>\u062E\u0644\u0627\u0635\u0647\u0654 \u0647\u0648\u0634\u0645\u0646\u062F \u06F2\u06F4/\u06F7 (${items.length} \u0645\u0648\u0631\u062F)</b>
-
-${lines.join("\n\n")}`;
-  await sendRichMessage(env, targetChat, { html, is_rtl: true }).catch(async () => {
-    await sendMessage(env, targetChat, html, { parse_mode: "HTML", link_preview_options: { is_disabled: true } });
-  });
-  const t = now();
-  const ids = items.map((i) => i.id);
-  for (const id of ids) {
-    await env.DB.prepare("UPDATE digest_queue SET flushed_at = ? WHERE id = ?").bind(t, id).run();
+  const target = chatId || userId;
+  const key = `digest:last:${userId}:${target}`;
+  const db = env.DB.schemaIdentity ?? env.DB;
+  if (!digestRuns.has(db)) digestRuns.set(db, /* @__PURE__ */ new Set());
+  const running = digestRuns.get(db);
+  if (running.has(key)) return { flushed: 0, busy: true };
+  running.add(key);
+  try {
+    const prefs = await getAutonomyPrefs(env, userId, target);
+    const clock = getLocalClock(now(), prefs.timezone);
+    const today = Number(clock.dayKey.replaceAll("-", ""));
+    if (!force) {
+      const last = await env.DB.prepare("SELECT value FROM counters WHERE key=?").bind(key).first();
+      if (last?.value === today) return { flushed: 0 };
+    }
+    const rows2 = await env.DB.prepare(
+      `SELECT id, source_label, title, body, urgency FROM digest_queue
+       WHERE user_id=? AND chat_id=? AND flushed_at IS NULL ORDER BY created_at, id LIMIT 26`
+    ).bind(userId, target).all();
+    const items = rows2.results.slice(0, 25);
+    if (!items.length) return { flushed: 0 };
+    const header = `\u{1F305} <b>\u062E\u0644\u0627\u0635\u0647\u0654 \u0631\u0648\u0632\u0627\u0646\u0647 (${items.length} \u0645\u0648\u0631\u062F)</b>
+`;
+    let html = header;
+    let ids = [];
+    async function sendPage() {
+      await sendMessage(env, target, html, { link_preview_options: { is_disabled: true } });
+      await env.DB.prepare(
+        `UPDATE digest_queue SET flushed_at=? WHERE id IN (${ids.map(() => "?").join(",")})`
+      ).bind(now(), ...ids).run();
+      html = header;
+      ids = [];
+    }
+    for (const [i, item] of items.entries()) {
+      const icon = item.urgency === "urgent" ? "\u{1F534}" : "\u{1F539}";
+      const src = item.source_label ? ` <i>[${escHtml(item.source_label)}]</i>` : "";
+      const line = `
+${i + 1}. ${icon} <b>${escHtml(item.title || "Update")}</b>${src}
+${escHtml(truncate(item.body, 320))}
+`;
+      if (ids.length && html.length + line.length > 4e3) await sendPage();
+      html += line;
+      ids.push(item.id);
+    }
+    await sendPage();
+    if (!force && rows2.results.length <= items.length) {
+      await env.DB.prepare(
+        `INSERT INTO counters (key,value,window) VALUES (?,?,?)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, window=excluded.window`
+      ).bind(key, today, now()).run();
+    }
+    void logEvent(env, { type: "digest_flushed", actor: userId, detail: { count: items.length, force } });
+    return { flushed: items.length };
+  } finally {
+    running.delete(key);
   }
-  const prefs = await getAutonomyPrefs(env, userId, targetChat);
-  const { dayKey } = getLocalClock(t, prefs.timezone);
-  if (!force) {
-    await saveAutonomyPrefs(env, userId, targetChat, { last_digest_day: dayKey });
-  }
-  void logEvent(env, { type: "digest_flushed", actor: userId, detail: { count: items.length, force } });
-  return { flushed: items.length };
 }
 async function flushDueDigests(env) {
   await ensureAutonomousSchema(env);
@@ -13256,7 +13058,7 @@ async function flushDueDigests(env) {
     const targetMin = parseHHMM(prefs.digest_time || "08:30");
     if (targetMin === null) continue;
     const clock = getLocalClock(t, prefs.timezone);
-    if (prefs.last_digest_day === clock.dayKey) continue;
+    if (isInQuietHours(t, prefs.timezone, prefs.quiet_start, prefs.quiet_end)) continue;
     if (clock.minutes >= targetMin) {
       const r = await flushDigestForUser(env, row.user_id, row.chat_id, { force: false }).catch(() => ({ flushed: 0 }));
       totalFlushed += r.flushed;
@@ -13287,8 +13089,7 @@ async function processAutonomousEvent(env, ev, { agentRunner = defaultAgentRunne
 ${escHtml(truncate(ev.summary, 600))}
 
 <i>\u26A0\uFE0F \u0633\u0642\u0641 \u062A\u0648\u06A9\u0646 \u067E\u0633\u200C\u0632\u0645\u06CC\u0646\u0647 \u0631\u0648\u0632\u0627\u0646\u0647 \u067E\u0631 \u0634\u062F\u0647 (${budget.used}/${budget.cap}) \u2014 \u0647\u0634\u062F\u0627\u0631 \u0645\u0633\u062A\u0642\u06CC\u0645 \u0628\u062F\u0648\u0646 \u0645\u0635\u0631\u0641 \u062A\u0648\u06A9\u0646 \u0627\u0631\u0633\u0627\u0644 \u0634\u062F.</i>`;
-    await sendMessage(env, ev.chat_id, fallbackHtml, { parse_mode: "HTML", link_preview_options: { is_disabled: true } }).catch(() => {
-    });
+    await sendMessage(env, ev.chat_id, fallbackHtml, { parse_mode: "HTML", link_preview_options: { is_disabled: true } });
     await env.DB.prepare("UPDATE autonomous_events SET status = 'delivered', result_note = 'budget_cap_direct_alert', processed_at = ? WHERE id = ?").bind(t, ev.id).run();
     return { outcome: "budget_fallback" };
   }
@@ -13331,7 +13132,7 @@ async function runMissionStep(env, mission, { agentRunner = defaultAgentRunner }
   const { dayKey } = getLocalClock(t, prefs.timezone);
   const runsToday = mission.last_run_day === dayKey ? Number(mission.runs_today || 0) : 0;
   const schedule = jsonTry(mission.schedule_json, { interval_min: 60 });
-  const nextAt = computeNext(schedule, t + 5, prefs.timezone) || t + 3600;
+  const nextAt = computeNext(schedule, t, prefs.timezone) || t + 3600;
   if (runsToday >= (Number(mission.max_runs_per_day) || 12)) {
     await env.DB.prepare("UPDATE missions SET next_run_at = ?, updated_at = ? WHERE id = ?").bind(nextAt, t, mission.id).run();
     return { outcome: "daily_cap" };
@@ -13345,9 +13146,11 @@ async function runMissionStep(env, mission, { agentRunner = defaultAgentRunner }
     await env.DB.prepare("UPDATE missions SET next_run_at = ?, updated_at = ? WHERE id = ?").bind(t + 3600, t, mission.id).run();
     return { outcome: "budget_capped" };
   }
-  await env.DB.prepare(
-    "UPDATE missions SET last_run_at = ?, next_run_at = ?, runs_today = ?, last_run_day = ?, updated_at = ? WHERE id = ?"
-  ).bind(t, nextAt, runsToday + 1, dayKey, t, mission.id).run();
+  const claim = await env.DB.prepare(
+    `UPDATE missions SET last_run_at=?, next_run_at=?, runs_today=?, last_run_day=?, updated_at=?
+     WHERE id=? AND status='active' AND next_run_at=? AND runs_today=?`
+  ).bind(t, nextAt, runsToday + 1, dayKey, t, mission.id, mission.next_run_at, mission.runs_today).run();
+  if (!claim.meta?.changes) return { outcome: "skipped" };
   const missionPrompt = [
     `LONG-HORIZON AUTONOMOUS MISSION [${mission.id}]: ${mission.title}`,
     `Goal: ${mission.goal}`,
@@ -13378,7 +13181,7 @@ async function runMissionStep(env, mission, { agentRunner = defaultAgentRunner }
     const tripped = errs >= MAX_CONSECUTIVE_ERRORS;
     const msg = e instanceof Error ? e.message : String(e);
     await env.DB.prepare(
-      "UPDATE missions SET consecutive_errors = ?, last_error = ?, status = ?, updated_at = ? WHERE id = ?"
+      "UPDATE missions SET consecutive_errors = ?, last_error = ?, status = ?, updated_at = ? WHERE id = ? AND status='active'"
     ).bind(errs, msg.slice(0, 300), tripped ? "paused" : "active", now(), mission.id).run();
     if (tripped) {
       void notifyAdmin(env, `\u26A1 Mission <code>${escHtml(mission.id)}</code> auto-paused after ${errs} errors: <code>${escHtml(msg.slice(0, 180))}</code>`);
@@ -13390,8 +13193,8 @@ async function autonomousTick(env, opts = {}) {
   await ensureAutonomousSchema(env);
   const startedMs = Date.now();
   const budgetMs = Math.max(3e3, Math.min(25e3, Number(opts.budgetMs) || 14e3));
-  const maxWatchers = Math.max(1, Math.min(20, Number(opts.maxWatchers) || 8));
-  const maxEvents = Math.max(1, Math.min(5, Number(opts.maxEvents) || 2));
+  const maxWatchers = Math.max(0, Math.min(20, Number(opts.maxWatchers ?? 8)));
+  const maxEvents = Math.max(0, Math.min(5, Number(opts.maxEvents ?? 2)));
   const maxMissions = Math.max(0, Math.min(3, Number(opts.maxMissions ?? 1)));
   const fetcher = opts.fetcher || safeFetch;
   const agentRunner = opts.agentRunner || defaultAgentRunner;
@@ -13520,10 +13323,10 @@ async function getAutonomousOverview(env) {
     recentEvents: recentEv.results || []
   };
 }
-var import_node_crypto2, VALID_WATCHER_KINDS, FORBIDDEN_KEYS, MAX_CONSECUTIVE_ERRORS, MIN_WATCHER_INTERVAL_SEC, MAX_WATCHER_INTERVAL_SEC, DEFAULT_BG_TOKEN_CAP, DEFAULT_DEDUP_WINDOW_SEC, MAX_SENSOR_BODY_BYTES, MAX_WEBHOOK_BODY_BYTES, SILENT_SENTINEL_RE, _schemaEnsuredDb, _webhookRate;
+var import_node_crypto3, VALID_WATCHER_KINDS, FORBIDDEN_KEYS, MAX_CONSECUTIVE_ERRORS, MIN_WATCHER_INTERVAL_SEC, MAX_WATCHER_INTERVAL_SEC, DEFAULT_BG_TOKEN_CAP, DEFAULT_DEDUP_WINDOW_SEC, MAX_SENSOR_BODY_BYTES, MAX_WEBHOOK_BODY_BYTES, SILENT_SENTINEL_RE, _schemaEnsuredDb, DUPLICATE_EVENT_SQL, _webhookRate, digestRuns;
 var init_autonomous = __esm({
   "src/lib/autonomous.js"() {
-    import_node_crypto2 = __toESM(require("node:crypto"));
+    import_node_crypto3 = __toESM(require("node:crypto"));
     init_schedule();
     init_log();
     init_safefetch();
@@ -13541,7 +13344,25 @@ var init_autonomous = __esm({
     MAX_WEBHOOK_BODY_BYTES = 128 * 1024;
     SILENT_SENTINEL_RE = /^\s*(?:\[\[SILENT\]\]|\[\[NOOP\]\]|SILENT|NOOP)\s*$/i;
     _schemaEnsuredDb = null;
+    DUPLICATE_EVENT_SQL = `SELECT 1 FROM autonomous_events
+  WHERE source_id=? AND dedup_hash=? AND created_at>=?
+    AND status IN ('pending','processing','delivered','digest','silent') LIMIT 1`;
     _webhookRate = /* @__PURE__ */ new Map();
+    digestRuns = /* @__PURE__ */ new WeakMap();
+  }
+});
+
+// src/lib/kick.js
+function kickEngine(env) {
+  try {
+    if (!env.ENGINE) return;
+    void env.ENGINE.get(env.ENGINE.idFromName("main")).fetch("https://engine.internal/kick", { method: "POST" }).catch(() => {
+    });
+  } catch {
+  }
+}
+var init_kick = __esm({
+  "src/lib/kick.js"() {
   }
 });
 
@@ -13891,7 +13712,7 @@ var init_autonomous2 = __esm({
             type: "function",
             function: {
               name: "digest_flush",
-              description: "Immediately send all queued quiet-hours digest items to the user now.",
+              description: "Send up to 25 queued quiet-hours digest items for the requesting user in this chat.",
               parameters: { type: "object", properties: {} }
             }
           }
@@ -18723,6 +18544,227 @@ var init_plan = __esm({
   }
 });
 
+// src/lib/tasks.js
+async function scheduleTask(env, { chatId, userId, type, when, payload, messageId = null }) {
+  const timezone = env.TIMEZONE || "Asia/Tehran";
+  const created = now();
+  const runAt = computeNext(when, created, timezone);
+  if (!runAt) return { error: "Invalid or past schedule. Provide one future unix time, delay_sec, daily, weekly or interval_min." };
+  const recurring = isRecurring(when);
+  const row = await env.DB.prepare(
+    `INSERT INTO tasks (type, chat_id, user_id, payload, status, run_at, created_at, source_message_id)
+     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)
+     ON CONFLICT(chat_id, source_message_id) WHERE source_message_id IS NOT NULL DO NOTHING RETURNING id`
+  ).bind(type, chatId, userId, JSON.stringify({ ...payload, when, recurring }), runAt, created, messageId).first();
+  if (!row) return { duplicate: true };
+  kickEngine(env);
+  return {
+    task_id: row.id,
+    type,
+    run_at: runAt,
+    run_at_iso: new Date(runAt * 1e3).toISOString(),
+    timezone,
+    recurring
+  };
+}
+async function cancelTask(env, { id, userId, chatId, admin, expectedAt = null }) {
+  const r = await env.DB.prepare(
+    `UPDATE tasks SET status='cancelled', finished_at=?, claim_id=NULL, lease_until=NULL
+     WHERE id=? AND chat_id=? AND (user_id=? OR ?=1) AND status IN ('pending','running')
+       AND (? IS NULL OR run_at=?)`
+  ).bind(now(), id, chatId, userId, admin ? 1 : 0, expectedAt, expectedAt).run();
+  return !!r.meta.changes;
+}
+async function postponeTask(env, { id, userId, chatId, admin, expectedAt, minutes }) {
+  if (![10, 60].includes(minutes)) return false;
+  const r = await env.DB.prepare(
+    `UPDATE tasks SET run_at=MAX(run_at, ?)+?
+     WHERE id=? AND chat_id=? AND (user_id=? OR ?=1) AND status='pending' AND run_at=?`
+  ).bind(now(), minutes * 60, id, chatId, userId, admin ? 1 : 0, expectedAt).run();
+  return !!r.meta.changes;
+}
+var init_tasks = __esm({
+  "src/lib/tasks.js"() {
+    init_kick();
+    init_schedule();
+    init_util();
+  }
+});
+
+// src/tools/schedule.js
+var scheduleTools;
+var init_schedule2 = __esm({
+  "src/tools/schedule.js"() {
+    init_channels();
+    init_tasks();
+    init_schedule();
+    scheduleTools = [
+      {
+        meta: {
+          name: "set_reminder",
+          group: "schedule",
+          emoji: "\u23F0",
+          spec: {
+            type: "function",
+            function: {
+              name: "set_reminder",
+              description: 'Schedule a reminder/message for a chat. `when` is one of: {unix: <epoch seconds>} for one-shot, {delay_sec}, {daily: "HH:MM"} (bot timezone, recurs), {weekly: {dow: 1-7 (Mon=1), time: "HH:MM"}} (recurs), {interval_min} (recurs). Compute unix yourself from CURRENT_TIME. Always confirm the exact time to the user in their language. Optional chat_id: deliver into a DIFFERENT chat \u2014 e.g. the user\u2019s channel (cron-style scheduled channel posts): pass the channel id from verify_channel; the requesting user must manage that chat.',
+              parameters: {
+                type: "object",
+                properties: {
+                  when: { type: "object", description: "Schedule spec (see description)" },
+                  message: { type: "string", description: "Message to deliver when the reminder fires" },
+                  chat_id: { type: "integer", description: "Optional delivery target (e.g. the user\u2019s channel id from verify_channel). Default: this chat." }
+                },
+                required: ["when", "message"]
+              }
+            }
+          }
+        },
+        handler: async (ctx, args) => {
+          if (ctx.source === "guest") {
+            return { error: "Guest chats cannot schedule tasks \u2014 ask the user to open a private chat with the bot first." };
+          }
+          const message = String(args.message || "").trim();
+          if (!message) return { error: "message required" };
+          const originChatId = ctx.chat.id;
+          let targetChatId = originChatId;
+          const wanted = Number(args.chat_id) || 0;
+          if (wanted && wanted !== originChatId) {
+            const gate = await ensureManageable(ctx.env, wanted, ctx.user?.id ?? 0, !!ctx.admin, "post");
+            if (!gate.ok) return { error: gate.error };
+            targetChatId = wanted;
+          }
+          const result = await scheduleTask(ctx.env, {
+            type: "reminder",
+            chatId: originChatId,
+            userId: ctx.user?.id,
+            when: args.when,
+            payload: { message, ...targetChatId !== originChatId ? { target_chat_id: targetChatId } : {} }
+          });
+          if (result.error) return result;
+          return { ...result, deliver_to: targetChatId, deliver_to_is_channel: targetChatId !== originChatId };
+        }
+      },
+      {
+        meta: {
+          name: "create_job",
+          group: "schedule",
+          emoji: "\u{1F916}",
+          spec: {
+            type: "function",
+            function: {
+              name: "create_job",
+              description: "Create a 24/7 autonomous background job: at each scheduled time, YOU (the AI) wake up with full tool access and pursue the goal, then report to the chat. `when` follows the same spec as set_reminder (daily/weekly/interval/unix). Use for monitoring, digests, research pipelines, any recurring work.",
+              parameters: {
+                type: "object",
+                properties: {
+                  goal: { type: "string", description: "What to accomplish on each wake-up" },
+                  when: { type: "object", description: 'Schedule spec: {daily:"HH:MM"} | {weekly:{dow,time}} | {interval_min} | {unix}' },
+                  budget_iterations: { type: "integer", description: "Max agent steps per wake-up (default 8)" }
+                },
+                required: ["goal", "when"]
+              }
+            }
+          }
+        },
+        handler: async (ctx, args) => {
+          if (ctx.source === "guest") {
+            return { error: "Guest chats cannot create background jobs \u2014 ask the user to open a private chat with the bot first." };
+          }
+          const goal = String(args.goal || "").trim();
+          if (!goal) return { error: "goal required" };
+          return scheduleTask(ctx.env, {
+            type: "job",
+            chatId: ctx.chat.id,
+            userId: ctx.user?.id,
+            when: args.when,
+            payload: {
+              goal,
+              history: [],
+              budget: Math.min(25, Math.max(2, Number(args.budget_iterations) || 8))
+            }
+          });
+        }
+      },
+      {
+        meta: {
+          name: "list_tasks",
+          group: "schedule",
+          emoji: "\u{1F4CB}",
+          spec: {
+            type: "function",
+            function: {
+              name: "list_tasks",
+              description: "List scheduled tasks (reminders + jobs) for this chat with their next run time, delivery target and status.",
+              parameters: {
+                type: "object",
+                properties: {
+                  include_done: { type: "boolean", description: "Include finished/cancelled (default false)" }
+                }
+              }
+            }
+          }
+        },
+        handler: async (ctx, args) => {
+          const statusFilter = args.include_done ? "" : "AND status IN ('pending','running')";
+          const rows2 = await ctx.env.DB.prepare(
+            `SELECT id, chat_id, type, status, run_at, payload FROM tasks
+     WHERE chat_id = ? ${statusFilter} ORDER BY run_at ASC LIMIT 20`
+          ).bind(ctx.chat.id).all();
+          return {
+            tasks: (rows2.results || []).map((t) => {
+              let p = {};
+              try {
+                p = JSON.parse(t.payload);
+              } catch {
+              }
+              return {
+                id: t.id,
+                type: t.type,
+                status: t.status,
+                next_run: new Date(t.run_at * 1e3).toISOString(),
+                deliver_to: p.target_chat_id || t.chat_id,
+                detail: t.type === "reminder" ? String(p.message || "").slice(0, 120) : String(p.goal || "").slice(0, 120)
+              };
+            })
+          };
+        }
+      },
+      {
+        meta: {
+          name: "cancel_task",
+          group: "schedule",
+          emoji: "\u{1F5D1}",
+          spec: {
+            type: "function",
+            function: {
+              name: "cancel_task",
+              description: "Cancel a scheduled task (reminder or job) by its id.",
+              parameters: {
+                type: "object",
+                properties: { id: { type: "integer", description: "Task id from list_tasks" } },
+                required: ["id"]
+              }
+            }
+          }
+        },
+        handler: async (ctx, args) => {
+          const id = Number(args.id);
+          if (!id) return { error: "id required" };
+          const cancelled = await cancelTask(ctx.env, {
+            id,
+            chatId: ctx.chat.id,
+            userId: ctx.user?.id,
+            admin: ctx.admin
+          });
+          return { cancelled, id };
+        }
+      }
+    ];
+  }
+});
+
 // src/skills/github.js
 var github_exports = {};
 __export(github_exports, {
@@ -18731,7 +18773,7 @@ __export(github_exports, {
   updateGitHubSkill: () => updateGitHubSkill
 });
 function sha256(str) {
-  return import_node_crypto3.default.createHash("sha256").update(String(str ?? "")).digest("hex");
+  return import_node_crypto4.default.createHash("sha256").update(String(str ?? "")).digest("hex");
 }
 function cleanSeg(s) {
   return String(s || "").trim();
@@ -19191,10 +19233,10 @@ async function updateGitHubSkill(env, skillId, opts = {}) {
     note: changed ? `Updated "${id}" from GitHub (${result.source}).` : `Skill "${id}" is already up to date with ${result.source}.`
   };
 }
-var import_node_crypto3, ALLOWED_GITHUB_HOSTS, MAX_SKILL_MD_BYTES, MAX_RESOURCE_BYTES, MAX_TOTAL_RESOURCE_BYTES, MAX_RESOURCE_FILES, MAX_MULTI_INSTALL, ALLOWED_RESOURCE_DIRS, ALLOWED_RESOURCE_EXT_RE;
+var import_node_crypto4, ALLOWED_GITHUB_HOSTS, MAX_SKILL_MD_BYTES, MAX_RESOURCE_BYTES, MAX_TOTAL_RESOURCE_BYTES, MAX_RESOURCE_FILES, MAX_MULTI_INSTALL, ALLOWED_RESOURCE_DIRS, ALLOWED_RESOURCE_EXT_RE;
 var init_github = __esm({
   "src/skills/github.js"() {
-    import_node_crypto3 = __toESM(require("node:crypto"));
+    import_node_crypto4 = __toESM(require("node:crypto"));
     init_safefetch();
     init_types();
     init_skills();
@@ -21912,7 +21954,7 @@ var init_tools = __esm({
     init_knowledge2();
     init_memory();
     init_plan();
-    init_schedule();
+    init_schedule2();
     init_skills2();
     init_tgtools();
     init_verify();
@@ -22293,6 +22335,7 @@ async function runAgent(env, req) {
   let cancelCache = { at: 0, val: false };
   const checkCancelled = async () => {
     if (runAbort.signal.aborted) return true;
+    if (req.taskRun && !await req.taskRun.isCurrent()) return true;
     if (Date.now() - cancelCache.at < 12e3) return cancelCache.val;
     cancelCache = { at: Date.now(), val: await isCancelled(env, req.chat.id).catch(() => false) };
     if (cancelCache.val) subreq.used++;
@@ -22918,9 +22961,7 @@ async function runAgent(env, req) {
           });
         }
         lastDraftLen = 0;
-        if (req.taskId) {
-          await persistJobProgress(env, req.taskId, msgs, "running", now() + 20);
-        }
+        if (req.taskRun) await req.taskRun.saveProgress(msgs);
         continue;
       }
       const content = (m.content || "").trim();
@@ -23124,6 +23165,9 @@ async function runAgent(env, req) {
     stopTyping();
     await draftCtrl.close();
     const isAdminPrivateChat = !!(snap.admin_id && snap.admin_id === req.chat.id);
+    if (req.taskRun && !await req.taskRun.isCurrent()) {
+      return { ok: true, stopped: true, iterations, toolCalls: ctx.toolCalls };
+    }
     if (stopped || await checkCancelled()) {
       await clearCancellation(env, req.chat.id).catch(() => {
       });
@@ -23134,15 +23178,13 @@ async function runAgent(env, req) {
         } catch {
         }
       }
-      if (req.taskId) {
-        await env.DB.prepare(`UPDATE tasks SET status = 'cancelled', finished_at = ? WHERE id = ?`).bind(now(), req.taskId).run();
-      }
       return { ok: true, stopped: true, iterations, toolCalls: ctx.toolCalls };
     }
-    if (!finalMsg && req.source === "job" && req.taskId) {
-      const next = now() + 15;
-      await persistJobProgress(env, req.taskId, msgs, "running", next);
-      kickEngine(env);
+    if (!finalMsg && req.taskRun) {
+      if (exitReason === "provider_error") {
+        return { ok: false, error: lastError || "Provider failed", iterations, toolCalls: ctx.toolCalls };
+      }
+      await req.taskRun.saveProgress(msgs);
       return { ok: true, continued: true, iterations, toolCalls: ctx.toolCalls };
     }
     if (!finalMsg) {
@@ -23172,7 +23214,6 @@ async function runAgent(env, req) {
     const closedText = closeOpenFences(rawFinal);
     const finalText = closedText + (truncated ? "\n\n" + (fa ? "_\u067E\u0627\u0633\u062E \u0628\u0647 \u0633\u0642\u0641 \u0637\u0648\u0644 \u0631\u0633\u06CC\u062F \u0648 \u0646\u06CC\u0645\u0647\u200C\u06A9\u0627\u0631\u0647 \u0645\u0627\u0646\u062F \u2014 \u0628\u06AF\u0648 \xAB\u0627\u062F\u0627\u0645\u0647 \u0628\u062F\u0647\xBB \u062A\u0627 \u06A9\u0627\u0645\u0644\u0634 \u06A9\u0646\u0645._" : '_The answer hit the length limit \u2014 say "continue" and I will finish it._') : "");
     if (isBgJob && (/^\s*(?:\[\[SILENT\]\]|\[\[NOOP\]\]|SILENT|NOOP)\s*$/i.test(finalText) || finalText.includes("[[SILENT]]") && finalText.length < 48)) {
-      if (req.taskId) await completeTask(env, req.taskId, "(silent)");
       void logEvent(env, {
         type: "agent_run",
         actor: req.user?.id,
@@ -23184,7 +23225,6 @@ async function runAgent(env, req) {
       return { ok: false, iterations, toolCalls: 0, error: "empty response" };
     }
     if (!finalText.trim() && ctx.toolCalls > 0) {
-      if (req.taskId) await completeTask(env, req.taskId, "(delivered via tools)");
       void logEvent(env, {
         type: "agent_run",
         actor: req.user?.id,
@@ -23424,9 +23464,8 @@ async function runAgent(env, req) {
     if (req.source === "private" || req.source === "group" || isBgJob && delivered) {
       await env.DB.prepare("INSERT INTO messages (chat_id, user_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)").bind(req.chat.id, null, "assistant", finalText.slice(0, 12e3), now(), JSON.stringify({ source: req.source, tools: ctx.toolCalls, via: deliveredHow })).run();
     }
-    if (req.taskId) {
-      await completeTask(env, req.taskId, finalText.slice(0, 4e3));
-      kickEngine(env);
+    if (req.taskRun && !delivered) {
+      return { ok: false, deliveryFailed: true, iterations, toolCalls: ctx.toolCalls };
     }
     void logEvent(env, {
       type: "agent_run",
@@ -23446,43 +23485,6 @@ async function runAgent(env, req) {
     }
   }
 }
-async function completeTask(env, taskId, result) {
-  await env.DB.prepare(`UPDATE tasks SET status = 'done', finished_at = ?, result = ? WHERE id = ?`).bind(now(), result, taskId).run();
-  const t = await env.DB.prepare("SELECT * FROM tasks WHERE id = ?").bind(taskId).first();
-  if (t) {
-    let payload = {};
-    try {
-      payload = JSON.parse(t.payload);
-    } catch {
-    }
-    if (payload.recurring && payload.when) {
-      const { advanceRecurring: advanceRecurring2 } = await Promise.resolve().then(() => (init_schedule(), schedule_exports));
-      const nextAt = advanceRecurring2({ ...t, payload }, now(), env.TIMEZONE || "Asia/Tehran");
-      if (nextAt) {
-        payload.history = [];
-        await env.DB.prepare(`UPDATE tasks SET status = 'pending', run_at = ?, attempts = 0, payload = ? WHERE id = ?`).bind(nextAt, JSON.stringify(payload), taskId).run();
-      }
-    }
-  }
-}
-async function persistJobProgress(env, taskId, msgs, status, runAt) {
-  const history = msgs.slice(1);
-  let acc = 0;
-  const kept = [];
-  for (let i = history.length - 1; i >= 0 && acc < 6e4; i--) {
-    const c = JSON.stringify(history[i]);
-    acc += c.length;
-    kept.unshift(history[i]);
-  }
-  const t = await env.DB.prepare("SELECT payload FROM tasks WHERE id = ?").bind(taskId).first();
-  let payload = {};
-  try {
-    payload = t ? JSON.parse(t.payload) : {};
-  } catch {
-  }
-  payload.history = kept.slice(-50);
-  await env.DB.prepare("UPDATE tasks SET status = ?, run_at = ?, payload = ? WHERE id = ?").bind(status, runAt, JSON.stringify(payload), taskId).run();
-}
 var DELIVERY_TOOLS, STANDALONE_PAGE, RICH_DOC_MAX, MAX_CONTINUATIONS, CONTINUATION_NUDGE, MAX_CKPT_ROUNDS;
 var init_agent = __esm({
   "src/ai/agent.js"() {
@@ -23494,7 +23496,6 @@ var init_agent = __esm({
     init_compact();
     init_format();
     init_knowledge();
-    init_kick();
     init_log();
     init_model_context();
     init_richmedia();
@@ -23516,10 +23517,10 @@ var init_agent = __esm({
 });
 
 // src/security/jinx-sec.js
-var import_node_crypto4, JinxSec;
+var import_node_crypto5, JinxSec;
 var init_jinx_sec = __esm({
   "src/security/jinx-sec.js"() {
-    import_node_crypto4 = __toESM(require("node:crypto"));
+    import_node_crypto5 = __toESM(require("node:crypto"));
     init_channels();
     init_log();
     init_safefetch();
@@ -23931,7 +23932,7 @@ draw();
         const detail = approvalDetailPlain(name, args, ctx);
         let rowId = 0;
         try {
-          rowId = import_node_crypto4.default.randomInt(1, 2147483e3);
+          rowId = import_node_crypto5.default.randomInt(1, 2147483e3);
           await env.DB.prepare(
             "INSERT INTO sec_approvals (id, user_id, chat_id, tool, args, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)"
           ).bind(rowId, userId, chatId, name, JSON.stringify(args).slice(0, 8e3), ts()).run();
@@ -24399,11 +24400,11 @@ draw();
         "https://www.googleapis.com/auth/userinfo.email"
       ].join(" ");
       function encKey(env) {
-        return import_node_crypto4.default.createHash("sha256").update(String(env.GOOGLE_TOKEN_KEY || env.WEBHOOK_SECRET || "jinx-sec") + "|jinx-sec-oauth-v1").digest();
+        return import_node_crypto5.default.createHash("sha256").update(String(env.GOOGLE_TOKEN_KEY || env.WEBHOOK_SECRET || "jinx-sec") + "|jinx-sec-oauth-v1").digest();
       }
       function enc(env, plain) {
-        const iv = import_node_crypto4.default.randomBytes(12);
-        const c = import_node_crypto4.default.createCipheriv("aes-256-gcm", encKey(env), iv);
+        const iv = import_node_crypto5.default.randomBytes(12);
+        const c = import_node_crypto5.default.createCipheriv("aes-256-gcm", encKey(env), iv);
         const enc2 = Buffer.concat([c.update(String(plain), "utf8"), c.final()]);
         return iv.toString("hex") + ":" + c.getAuthTag().toString("hex") + ":" + enc2.toString("hex");
       }
@@ -24412,7 +24413,7 @@ draw();
         const [ivh, tagh, datah] = String(blob).split(":");
         if (!ivh || !tagh || !datah) return null;
         try {
-          const d = import_node_crypto4.default.createDecipheriv("aes-256-gcm", encKey(env), Buffer.from(ivh, "hex"));
+          const d = import_node_crypto5.default.createDecipheriv("aes-256-gcm", encKey(env), Buffer.from(ivh, "hex"));
           d.setAuthTag(Buffer.from(tagh, "hex"));
           return Buffer.concat([d.update(Buffer.from(datah, "hex")), d.final()]).toString("utf8");
         } catch {
@@ -24426,7 +24427,7 @@ draw();
         if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
           return { error: "\u0627\u062A\u0635\u0627\u0644 \u06AF\u0648\u06AF\u0644 \u0647\u0646\u0648\u0632 \u067E\u06CC\u06A9\u0631\u0628\u0646\u062F\u06CC \u0646\u0634\u062F\u0647 \u0627\u0633\u062A. \u0645\u0627\u0644\u06A9 \u0631\u0628\u0627\u062A \u0628\u0627\u06CC\u062F GOOGLE_CLIENT_ID \u0648 GOOGLE_CLIENT_SECRET \u0631\u0627 \u062F\u0631 portable/.env \u0633\u062A \u06A9\u0646\u062F (\u0648 redirect URI \u0632\u06CC\u0631 \u0631\u0627 \u062F\u0631 Google Cloud Console \u062B\u0628\u062A \u06A9\u0646\u062F):\n" + redirectUri(env) };
         }
-        const state = import_node_crypto4.default.randomBytes(16).toString("hex");
+        const state = import_node_crypto5.default.randomBytes(16).toString("hex");
         await env.DB.prepare("INSERT INTO sec_oauth_states (state, user_id, chat_id, created_at) VALUES (?, ?, ?, ?)").bind(state, userId, chatId, ts()).run();
         const url = G_AUTH + "?" + new URLSearchParams({
           client_id: String(env.GOOGLE_CLIENT_ID),
@@ -24727,7 +24728,7 @@ draw();
           handler: async (ctx, args) => {
             const name = String(args.name || "file.txt").slice(0, 200);
             const mime = String(args.mime || "text/plain");
-            const boundary = "jinxsec" + import_node_crypto4.default.randomBytes(8).toString("hex");
+            const boundary = "jinxsec" + import_node_crypto5.default.randomBytes(8).toString("hex");
             const meta = { name, mimeType: mime, ...args.folder_id ? { parents: [String(args.folder_id)] } : {} };
             const body = Buffer.concat([
               Buffer.from(`--${boundary}\r
@@ -25258,7 +25259,7 @@ draw();
             if (!await dmRateHit(env, requester)) {
               return { error: "DM rate limit reached (8/hour). Tell the user to try again later." };
             }
-            const rowId = import_node_crypto4.default.randomInt(1, 2147483e3);
+            const rowId = import_node_crypto5.default.randomInt(1, 2147483e3);
             await env.DB.prepare(
               "INSERT INTO sec_dm_queue (id, user_id, chat_id, targets, payload, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)"
             ).bind(rowId, requester, ctx.chat ? ctx.chat.id : 0, JSON.stringify(targets), JSON.stringify(payload), ts()).run();
@@ -25368,29 +25369,289 @@ draw();
   }
 });
 
+// src/core/access.js
+async function checkDailyTokenBudget(env, userId, limit, admin) {
+  if (admin || !limit || limit <= 0) return { ok: true, used: 0, limit: 0 };
+  const since = now() - 86400;
+  try {
+    const row = await env.DB.prepare(
+      "SELECT COALESCE(SUM(total_tokens), 0) AS total FROM token_usage WHERE user_id = ? AND ts >= ?"
+    ).bind(userId, since).first();
+    const used = Number(row?.total) || 0;
+    if (used >= limit) {
+      return { ok: false, used, limit };
+    }
+    return { ok: true, used, limit };
+  } catch {
+    return { ok: true, used: 0, limit };
+  }
+}
+async function evaluateAccess(env, {
+  user,
+  chat: chat2,
+  cfg,
+  admin = false,
+  lang = "fa",
+  checkQuota = false,
+  checkTokenBudget = false,
+  silentDeny = false
+}) {
+  const fa = String(lang || "fa").startsWith("fa");
+  if (!user || user.is_bot) {
+    return { allowed: false, code: "BOT_IGNORED", silent: true };
+  }
+  const userRow = await env.DB.prepare("SELECT status FROM users WHERE user_id = ?").bind(user.id).first().catch(() => null);
+  if (userRow?.status === "banned") {
+    return { allowed: false, code: "BANNED", silent: true };
+  }
+  if (cfg?.maintenance && !admin) {
+    return {
+      allowed: false,
+      code: "MAINTENANCE",
+      silent: silentDeny,
+      replyText: fa ? "\u{1F6A7} \u0631\u0628\u0627\u062A \u062F\u0631 \u062D\u0627\u0644 \u062A\u0639\u0645\u06CC\u0631 \u0627\u0633\u062A. \u06A9\u0645\u06CC \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0627\u0645\u062A\u062D\u0627\u0646 \u06A9\u0646." : "\u{1F6A7} The bot is under maintenance. Try again a bit later.",
+      toastText: fa ? "\u{1F6A7} \u0631\u0628\u0627\u062A \u062F\u0631 \u062D\u0627\u0644 \u062A\u0639\u0645\u06CC\u0631 \u0627\u0633\u062A" : "\u{1F6A7} Under maintenance"
+    };
+  }
+  if (cfg?.access_mode === "admin_only" && !admin) {
+    return {
+      allowed: false,
+      code: "ADMIN_ONLY",
+      silent: silentDeny,
+      replyText: fa ? "\u{1F512} \u0641\u0639\u0644\u0627\u064B \u0641\u0642\u0637 \u0627\u062F\u0645\u06CC\u0646 \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u062F \u0628\u0627 \u0631\u0628\u0627\u062A \u06A9\u0627\u0631 \u06A9\u0646\u062F." : "\u{1F512} Currently only the admin can use this bot.",
+      toastText: fa ? "\u{1F512} \u0641\u0642\u0637 \u0627\u062F\u0645\u06CC\u0646" : "\u{1F512} Admin only"
+    };
+  }
+  if (checkQuota && !admin && chat2) {
+    const quota = await hitMessageQuota(env, chat2.id, user.id, false);
+    if (!quota.ok) {
+      const lim = cfg?.quota?.msgs_per_hour ?? 20;
+      return {
+        allowed: false,
+        code: "MSG_QUOTA",
+        silent: false,
+        replyText: fa ? `\u23F3 \u0633\u0647\u0645\u06CC\u0647\u0654 \u067E\u06CC\u0627\u0645 \u0631\u0633\u06CC\u062F\u0647 (${lim}/\u0633\u0627\u0639\u062A). \u06A9\u0645\u06CC \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0628\u0646\u0648\u06CC\u0633.` : `\u23F3 Hourly message limit reached (${lim}/h). Try again later.`,
+        toastText: `\u23F3 ${lim}/h`
+      };
+    }
+  }
+  if (checkTokenBudget && !admin) {
+    const cap = Number(cfg?.quota?.tokens_per_day || env?.JINX_DAILY_TOKEN_CAP || 0) || 0;
+    if (cap > 0) {
+      const tb = await checkDailyTokenBudget(env, user.id, cap, false);
+      if (!tb.ok) {
+        return {
+          allowed: false,
+          code: "TOKEN_BUDGET",
+          silent: false,
+          replyText: fa ? `\u26A1 \u0633\u0647\u0645\u06CC\u0647\u0654 \u062A\u0648\u06A9\u0646 \u06F2\u06F4 \u0633\u0627\u0639\u062A\u0647 \u062A\u0648 \u067E\u0631 \u0634\u062F\u0647 \u0627\u0633\u062A (${fmtExact(tb.used)} / ${fmtExact(tb.limit)} \u062A\u0648\u06A9\u0646).
+\u0628\u0631\u0627\u06CC \u062C\u0632\u0626\u06CC\u0627\u062A /tokens \u0631\u0627 \u0628\u0632\u0646 \u06CC\u0627 \u06A9\u0645\u06CC \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0627\u0645\u062A\u062D\u0627\u0646 \u06A9\u0646.` : `\u26A1 Your 24h token budget is reached (${fmtExact(tb.used)} / ${fmtExact(tb.limit)} tokens).
+Check /tokens for details or try again later.`,
+          toastText: `\u26A1 ${fmtTok(tb.used)}/${fmtTok(tb.limit)}`
+        };
+      }
+    }
+  }
+  return { allowed: true, code: "OK" };
+}
+var init_access = __esm({
+  "src/core/access.js"() {
+    init_tokens();
+    init_users();
+    init_util();
+  }
+});
+
+// src/bot/scheduler.js
+function taskRun(env, task, payload) {
+  const update = async (set, ...params) => {
+    const r = await env.DB.prepare(`UPDATE tasks SET ${set} WHERE ${OWNED}`).bind(...params, task.id, task.claim_id, now()).run();
+    return !!r.meta.changes;
+  };
+  return {
+    isCurrent: async () => !!await env.DB.prepare(`SELECT 1 FROM tasks WHERE ${OWNED}`).bind(task.id, task.claim_id, now()).first(),
+    renew: () => update("lease_until=?", now() + LEASE_SEC),
+    async saveProgress(msgs) {
+      const history = [];
+      let size = 0;
+      for (let i = msgs.length - 1; i > 0 && history.length < 50 && size < 6e4; i--) {
+        size += JSON.stringify(msgs[i]).length;
+        history.unshift(msgs[i]);
+      }
+      payload.history = history;
+      return update("payload=?", JSON.stringify(payload));
+    },
+    finish: (set, ...params) => update(set + ", claim_id=NULL, lease_until=NULL", ...params)
+  };
+}
+async function fireReminder(env, task, payload, cfg, run, admin) {
+  const message = String(payload.message || "");
+  if (!message) throw new Error("Missing reminder text");
+  const chatId = Number(payload.target_chat_id) || task.chat_id;
+  if (chatId !== task.chat_id) {
+    const gate = await ensureManageable(env, chatId, task.user_id, admin, "post", { fresh: true });
+    if (!gate.ok) throw new Error("Scheduled delivery blocked: " + gate.error);
+  }
+  if (payload.plain) {
+    if (await run.isCurrent()) await sendRawText(env, chatId, message, { link_preview_options: { is_disabled: true } });
+    return;
+  }
+  const lib = cfg.premium.custom_emoji ? await emojiMap(env) : /* @__PURE__ */ new Map();
+  if (cfg.agent.reply_mode === "rich") {
+    const markdown = premiumize(message, "rich", lib, cfg.premium.emoji_density);
+    if (!await run.isCurrent()) return;
+    try {
+      await sendRichMessage(env, chatId, { markdown });
+      return;
+    } catch (e) {
+      if (!(e instanceof TgError) || ![400, 404].includes(e.code)) throw e;
+    }
+  }
+  const text = premiumize(message, "html", lib, cfg.premium.emoji_density);
+  if (await run.isCurrent()) await sendMessage(env, chatId, mdToTgHtml(text));
+}
+async function execute(env, task, payload, cfg, run, agentRunner) {
+  const admin = await isAdmin(env, task.user_id);
+  const user = task.user_id ? { id: task.user_id } : null;
+  const chat2 = { id: task.chat_id, type: task.chat_id > 0 ? "private" : "supergroup" };
+  const gate = await evaluateAccess(env, {
+    user,
+    chat: chat2,
+    cfg,
+    admin,
+    checkTokenBudget: task.type === "job"
+  });
+  const capped = gate.code === "TOKEN_BUDGET" || gate.allowed && task.type === "job" && !(await checkBackgroundTokenBudget(env, task.user_id)).ok;
+  if (capped || gate.code === "MAINTENANCE") {
+    const delay = capped ? 3600 : 120;
+    await run.finish("status='pending', run_at=?, attempts=attempts-1", now() + delay);
+    return;
+  }
+  if (!gate.allowed) throw new Error("Task blocked: " + gate.code);
+  let result = null;
+  if (task.type === "reminder") {
+    await fireReminder(env, task, payload, cfg, run, admin);
+  } else {
+    if (!await run.isCurrent()) return;
+    const outcome = await agentRunner(env, {
+      chat: chat2,
+      user,
+      text: "",
+      source: "job",
+      taskId: task.id,
+      taskRun: run,
+      jobHistory: Array.isArray(payload.history) ? payload.history : [],
+      jobGoal: String(payload.goal || ""),
+      maxIterationsOverride: Math.min(25, Math.max(2, Number(payload.budget) || 8))
+    });
+    if (outcome?.stopped) {
+      await run.finish("status='cancelled', finished_at=?", now());
+      return;
+    }
+    if (outcome?.deliveryFailed) {
+      await run.finish("status='failed', finished_at=?, result=?", now(), "Job output could not be delivered");
+      return;
+    }
+    if (!outcome?.ok) throw new Error(outcome?.error || "No job result");
+    if (outcome.continued) {
+      if (task.attempts >= MAX_ATTEMPTS) throw new Error("Job continuation limit reached");
+      await run.finish("status='pending', run_at=?", now() + 15);
+      return;
+    }
+    result = outcome.silent ? "(silent)" : outcome.finalText?.slice(0, 4e3) || "(delivered via tools)";
+    payload.history = [];
+  }
+  const end = now();
+  const next = advanceRecurring({ payload }, end, env.TIMEZONE || "Asia/Tehran");
+  const saved = next ? await run.finish(
+    "status='pending', run_at=?, attempts=0, finished_at=NULL, result=?, payload=?",
+    next,
+    result,
+    JSON.stringify(payload)
+  ) : await run.finish("status='done', finished_at=?, result=?", end, result);
+  if (saved && task.type === "reminder") {
+    void logEvent(env, { type: "reminder_fired", detail: { task: task.id, chat: payload.target_chat_id || task.chat_id } });
+  }
+}
+async function handleFailure(env, task, run, error) {
+  const message = errText(error).slice(0, 400);
+  const terminal = task.attempts >= MAX_ATTEMPTS;
+  const wait = Math.max(30 * 2 ** (task.attempts - 1), Math.ceil(Number(error?.retry_after) || 0));
+  const saved = terminal ? await run.finish("status='failed', finished_at=?, result=?", now(), "error: " + message) : await run.finish("status='pending', run_at=?", now() + wait);
+  if (!saved) return;
+  if (terminal) void notifyAdmin(env, `\u26A0\uFE0F \u062A\u0633\u06A9 <code>#${task.id}</code> \u0646\u0627\u0645\u0648\u0641\u0642 \u0634\u062F.
+<code>${escHtml(message.slice(0, 200))}</code>`);
+  void logEvent(env, { type: "task_error", detail: { task: task.id, attempt: task.attempts, error: message } });
+}
+async function runDueTasks(env, cfg, agentRunner) {
+  const started = Date.now();
+  const at = now();
+  await env.DB.prepare(
+    `UPDATE tasks SET status='failed', finished_at=?, result='max attempts reached', claim_id=NULL, lease_until=NULL
+     WHERE status='running' AND lease_until<=? AND attempts>=?`
+  ).bind(at, at, MAX_ATTEMPTS).run();
+  await env.DB.prepare(
+    `UPDATE tasks SET status='pending', claim_id=NULL, lease_until=NULL
+     WHERE status='running' AND lease_until<=?`
+  ).bind(at).run();
+  const due = await env.DB.prepare(
+    "SELECT id FROM tasks WHERE status='pending' AND run_at<=? ORDER BY run_at, id LIMIT 3"
+  ).bind(at).all();
+  for (const { id } of due.results) {
+    if (Date.now() - started > CLAIM_WINDOW_MS) break;
+    const task = await env.DB.prepare(
+      `UPDATE tasks SET status='running', attempts=COALESCE(attempts,0)+1,
+         claim_id=lower(hex(randomblob(16))), lease_until=?
+       WHERE id=? AND status='pending' AND run_at<=? RETURNING *`
+    ).bind(now() + LEASE_SEC, id, at).first();
+    if (!task) continue;
+    const payload = jsonTry(task.payload, null);
+    const run = taskRun(env, task, payload);
+    const timer = setInterval(() => {
+      run.renew().then((active) => {
+        if (!active) clearInterval(timer);
+      }).catch((e) => console.error("Task lease renewal failed", errText(e)));
+    }, LEASE_SEC * 1e3 / 3);
+    timer.unref?.();
+    try {
+      if (!payload || (task.type === "job" ? !payload.goal : task.type !== "reminder")) {
+        throw new Error("Invalid task payload or type");
+      }
+      await execute(env, task, payload, cfg, run, agentRunner);
+    } catch (error) {
+      await handleFailure(env, task, run, error);
+    } finally {
+      clearInterval(timer);
+    }
+  }
+  if (due.results.length) kickEngine(env);
+}
+var MAX_ATTEMPTS, LEASE_SEC, CLAIM_WINDOW_MS, OWNED;
+var init_scheduler = __esm({
+  "src/bot/scheduler.js"() {
+    init_access();
+    init_autonomous();
+    init_channels();
+    init_format();
+    init_kick();
+    init_log();
+    init_schedule();
+    init_settings();
+    init_tg();
+    init_users();
+    init_util();
+    MAX_ATTEMPTS = 5;
+    LEASE_SEC = 180;
+    CLAIM_WINDOW_MS = 12e4;
+    OWNED = "id=? AND status='running' AND claim_id=? AND lease_until>?";
+  }
+});
+
 // src/bot/cron.js
 var cron_exports = {};
 __export(cron_exports, {
   cronTick: () => cronTick
 });
-function parsePayload(t) {
-  try {
-    return typeof t.payload === "string" ? JSON.parse(t.payload) : t.payload || {};
-  } catch {
-    return {};
-  }
-}
-async function advanceTask(env, task, firedAt) {
-  const payload = parsePayload(task);
-  const when = payload.when;
-  if (!when) return null;
-  if (when.interval_min && when.interval_min > 0) return firedAt + Math.round(when.interval_min * 60);
-  if (when.daily || when.weekly) {
-    const { computeNext: computeNext2 } = await Promise.resolve().then(() => (init_schedule(), schedule_exports));
-    return computeNext2(when, firedAt + 60, env.TIMEZONE || "Asia/Tehran");
-  }
-  return null;
-}
 async function cronTick(env, opts = {}) {
   const t0 = now();
   const tickStart = Date.now();
@@ -25400,52 +25661,14 @@ async function cronTick(env, opts = {}) {
     await __JINX_V9__.cronMaintenance(env, cfg);
   } catch {
   }
-  await env.DB.prepare(
-    `UPDATE tasks SET status='failed', finished_at=?, result='max attempts reached'
-     WHERE status='running' AND run_at < ? AND attempts >= ?`
-  ).bind(t0, t0 - STUCK_GRACE_SEC, MAX_ATTEMPTS).run();
-  await env.DB.prepare(
-    `UPDATE tasks SET status='pending', run_at=?
-     WHERE status='running' AND run_at < ?`
-  ).bind(t0 + 5, t0 - STUCK_GRACE_SEC).run();
-  const due = await env.DB.prepare(
-    `SELECT * FROM tasks WHERE status IN ('pending','running') AND run_at <= ? ORDER BY run_at ASC LIMIT 3`
-  ).bind(t0).all();
-  for (const task of due.results || []) {
-    if (Date.now() - tickStart > CLAIM_WINDOW_MS) {
-      break;
-    }
-    const claim = await env.DB.prepare(
-      `UPDATE tasks SET status='running', attempts = attempts + 1 WHERE id = ? AND status IN ('pending','running') AND run_at <= ?`
-    ).bind(task.id, t0).run();
-    if (!claim.meta.changes) continue;
-    const payload = parsePayload(task);
-    try {
-      if (task.type === "reminder") {
-        await fireReminder(env, task, payload, cfg);
-      } else {
-        await fireJob(env, task, payload, cfg);
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if ((task.attempts ?? 0) + 1 >= MAX_ATTEMPTS) {
-        await env.DB.prepare(`UPDATE tasks SET status='failed', finished_at=?, result=? WHERE id=?`).bind(now(), `error: ${msg.slice(0, 400)}`, task.id).run();
-        void notifyAdmin(env, `\u26A0\uFE0F \u062A\u0633\u06A9 <code>#${task.id}</code> \u067E\u0633 \u0627\u0632 \u0686\u0646\u062F \u062A\u0644\u0627\u0634 \u0646\u0627\u0645\u0648\u0641\u0642 \u0634\u062F:
-<code>${msg.slice(0, 200)}</code>`);
-      } else {
-        await env.DB.prepare(`UPDATE tasks SET status='pending', run_at=? WHERE id=?`).bind(now() + 120, task.id).run();
-      }
-      void logEvent(env, { type: "task_error", detail: { task: task.id, error: msg.slice(0, 200) } });
-    }
-  }
+  await runDueTasks(env, cfg, runAgent);
   if (cfg.autonomous.enabled) {
     const interval = Math.max(5, cfg.autonomous.interval_min);
-    const last = await env.DB.prepare("SELECT value FROM counters WHERE key='auto:last'").first();
-    if (!last || t0 - last.value >= interval * 60) {
-      await env.DB.prepare(
-        `INSERT INTO counters (key, value, window) VALUES ('auto:last', ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-      ).bind(t0, t0).run();
+    const claim = await env.DB.prepare(
+      `INSERT INTO counters (key, value, window) VALUES ('auto:last', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE counters.value <= ?`
+    ).bind(t0, t0, t0 - interval * 60).run();
+    if (claim.meta.changes) {
       const snap = await getSnapshot(env);
       if (snap.admin_id) {
         try {
@@ -25466,8 +25689,8 @@ async function cronTick(env, opts = {}) {
   try {
     autonomousStats = await autonomousTick(env, {
       budgetMs: opts.budgetMs || 14e3,
-      maxWatchers: opts.maxWatchers || 8,
-      maxEvents: opts.maxEvents || 2,
+      maxWatchers: opts.maxWatchers ?? 8,
+      maxEvents: opts.maxEvents ?? 2,
       maxMissions: opts.maxMissions ?? 1
     });
   } catch (e) {
@@ -25483,7 +25706,7 @@ async function cronTick(env, opts = {}) {
       ).bind(day, t0).run();
       await env.DB.batch([
         env.DB.prepare(
-          "DELETE FROM counters WHERE (key LIKE 'msgs:%' OR key LIKE 'guest:%' OR key LIKE 'tools:%' OR key LIKE 'admnotify:%') AND window < ?"
+          "DELETE FROM counters WHERE (key LIKE 'msgs:%' OR key LIKE 'guest:%' OR key LIKE 'tools:%' OR key LIKE 'admnotify:%' OR key LIKE 'digest:last:%') AND window < ?"
         ).bind(t0 - RETENTION.quota_counters_sec),
         env.DB.prepare("DELETE FROM counters WHERE key LIKE 'cancel:%' AND window < ?").bind(t0 - RETENTION.cancel_flags_sec),
         env.DB.prepare("DELETE FROM events WHERE ts < ?").bind(t0 - RETENTION.events_days * 86400),
@@ -25506,58 +25729,16 @@ async function cronTick(env, opts = {}) {
   }
   return { ok: true, durationMs: Date.now() - tickStart, autonomous: autonomousStats };
 }
-async function fireReminder(env, task, payload, cfg) {
-  const message = String(payload.message || "");
-  const chatId = Number(payload.target_chat_id) || task.chat_id;
-  const lib = cfg.premium.custom_emoji ? await emojiMap(env) : /* @__PURE__ */ new Map();
-  const useRich = cfg.agent.reply_mode === "rich";
-  const text = premiumize(message, useRich ? "rich" : "html", lib, cfg.premium.emoji_density);
-  let delivered = false;
-  if (useRich) {
-    const { sendRichMessage: sendRichMessage2 } = await Promise.resolve().then(() => (init_tg(), tg_exports));
-    delivered = await sendRichMessage2(env, chatId, { markdown: text }, {}).then(() => true).catch(() => false);
-  }
-  if (!delivered) {
-    const { mdToTgHtml: mdToTgHtml2 } = await Promise.resolve().then(() => (init_format(), format_exports));
-    await sendMessage(env, chatId, mdToTgHtml2(text), { parse_mode: "HTML" });
-  }
-  const next = await advanceTask(env, task, now());
-  if (next) {
-    await env.DB.prepare(`UPDATE tasks SET status='pending', run_at=?, attempts=0 WHERE id=?`).bind(next, task.id).run();
-  } else {
-    await env.DB.prepare(`UPDATE tasks SET status='done', finished_at=? WHERE id=?`).bind(now(), task.id).run();
-  }
-  void logEvent(env, { type: "reminder_fired", detail: { task: task.id, chat: chatId } });
-}
-async function fireJob(env, task, payload, _cfg) {
-  const history = Array.isArray(payload.history) ? payload.history : [];
-  const result = await runAgent(env, {
-    chat: { id: task.chat_id, type: task.chat_id > 0 ? "private" : "supergroup" },
-    user: task.user_id ? { id: task.user_id } : null,
-    text: "",
-    source: "job",
-    taskId: task.id,
-    jobHistory: history,
-    jobGoal: String(payload.goal || ""),
-    maxIterationsOverride: Math.min(25, Math.max(2, Number(payload.budget) || 8))
-  });
-  void result;
-}
-var MAX_ATTEMPTS, STUCK_GRACE_SEC, CLAIM_WINDOW_MS, RETENTION;
+var RETENTION;
 var init_cron = __esm({
   "src/bot/cron.js"() {
     init_agent();
     init_cortex_v9();
     init_autonomous();
-    init_format();
+    init_scheduler();
     init_log();
     init_settings();
-    init_tg();
-    init_users();
     init_util();
-    MAX_ATTEMPTS = 5;
-    STUCK_GRACE_SEC = 600;
-    CLAIM_WINDOW_MS = 2 * 60 * 1e3;
     RETENTION = {
       quota_counters_sec: 48 * 3600,
       // msgs: guest: tools: admnotify: buckets
@@ -25738,96 +25919,190 @@ var init_config = __esm({
   }
 });
 
-// src/core/access.js
-async function checkDailyTokenBudget(env, userId, limit, admin) {
-  if (admin || !limit || limit <= 0) return { ok: true, used: 0, limit: 0 };
-  const since = now() - 86400;
-  try {
-    const row = await env.DB.prepare(
-      "SELECT COALESCE(SUM(total_tokens), 0) AS total FROM token_usage WHERE user_id = ? AND ts >= ?"
-    ).bind(userId, since).first();
-    const used = Number(row?.total) || 0;
-    if (used >= limit) {
-      return { ok: false, used, limit };
+// src/bot/tasks.js
+function parseReminder(args, from, zone) {
+  const raw = args.trim();
+  const normalized = asciiDigits(raw).replace(/ي/g, "\u06CC").replace(/ك/g, "\u06A9");
+  const duration = /^(\d+)\s*(s|m|h|d|ثانیه|دقیقه|ساعت|روز)(?:\s+دیگر)?\s+/i.exec(normalized);
+  let when;
+  let length;
+  if (duration) {
+    const seconds = Number(duration[1]) * DURATIONS[duration[2].toLowerCase()];
+    if (!Number.isSafeInteger(seconds) || seconds < 5) return null;
+    when = { delay_sec: seconds };
+    length = duration[0].length;
+  } else {
+    const clock = /^(?:(daily|هر[ ‌]?روز|weekly\s+[a-z]{3}|هر\s+[آ-ی‌]+(?:\s+شنبه)?)\s+)?(\d{1,2}:\d{2})\s+/i.exec(normalized);
+    if (!clock) return null;
+    const prefix = (clock[1] || "").toLowerCase().replace(/[\s‌]/g, "");
+    const time = clock[2];
+    if (!prefix) {
+      when = { unix: computeNext({ daily: time }, from, zone) };
+    } else if (prefix === "daily" || prefix === "\u0647\u0631\u0631\u0648\u0632") {
+      when = { daily: time };
+    } else {
+      const dow = prefix.startsWith("weekly") ? DAYS.indexOf(prefix.slice(6)) + 1 : FA_DAYS.indexOf(prefix.slice(2)) + 1;
+      if (!dow) return null;
+      when = { weekly: { dow, time } };
     }
-    return { ok: true, used, limit };
-  } catch {
-    return { ok: true, used: 0, limit };
+    length = clock[0].length;
   }
+  const message = raw.slice(length);
+  if (!message || !computeNext(when, from, zone)) return null;
+  return { when, message };
 }
-async function evaluateAccess(env, {
-  user,
-  chat: chat2,
-  cfg,
-  admin = false,
-  lang = "fa",
-  checkQuota = false,
-  checkTokenBudget = false,
-  silentDeny = false
-}) {
-  const fa = String(lang || "fa").startsWith("fa");
-  if (!user || user.is_bot) {
-    return { allowed: false, code: "BOT_IGNORED", silent: true };
-  }
-  const userRow = await env.DB.prepare("SELECT status FROM users WHERE user_id = ?").bind(user.id).first().catch(() => null);
-  if (userRow?.status === "banned") {
-    return { allowed: false, code: "BANNED", silent: true };
-  }
-  if (cfg?.maintenance && !admin) {
-    return {
-      allowed: false,
-      code: "MAINTENANCE",
-      silent: silentDeny,
-      replyText: fa ? "\u{1F6A7} \u0631\u0628\u0627\u062A \u062F\u0631 \u062D\u0627\u0644 \u062A\u0639\u0645\u06CC\u0631 \u0627\u0633\u062A. \u06A9\u0645\u06CC \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0627\u0645\u062A\u062D\u0627\u0646 \u06A9\u0646." : "\u{1F6A7} The bot is under maintenance. Try again a bit later.",
-      toastText: fa ? "\u{1F6A7} \u0631\u0628\u0627\u062A \u062F\u0631 \u062D\u0627\u0644 \u062A\u0639\u0645\u06CC\u0631 \u0627\u0633\u062A" : "\u{1F6A7} Under maintenance"
-    };
-  }
-  if (cfg?.access_mode === "admin_only" && !admin) {
-    return {
-      allowed: false,
-      code: "ADMIN_ONLY",
-      silent: silentDeny,
-      replyText: fa ? "\u{1F512} \u0641\u0639\u0644\u0627\u064B \u0641\u0642\u0637 \u0627\u062F\u0645\u06CC\u0646 \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u062F \u0628\u0627 \u0631\u0628\u0627\u062A \u06A9\u0627\u0631 \u06A9\u0646\u062F." : "\u{1F512} Currently only the admin can use this bot.",
-      toastText: fa ? "\u{1F512} \u0641\u0642\u0637 \u0627\u062F\u0645\u06CC\u0646" : "\u{1F512} Admin only"
-    };
-  }
-  if (checkQuota && !admin && chat2) {
-    const quota = await hitMessageQuota(env, chat2.id, user.id, false);
-    if (!quota.ok) {
-      const lim = cfg?.quota?.msgs_per_hour ?? 20;
-      return {
-        allowed: false,
-        code: "MSG_QUOTA",
-        silent: false,
-        replyText: fa ? `\u23F3 \u0633\u0647\u0645\u06CC\u0647\u0654 \u067E\u06CC\u0627\u0645 \u0631\u0633\u06CC\u062F\u0647 (${lim}/\u0633\u0627\u0639\u062A). \u06A9\u0645\u06CC \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0628\u0646\u0648\u06CC\u0633.` : `\u23F3 Hourly message limit reached (${lim}/h). Try again later.`,
-        toastText: `\u23F3 ${lim}/h`
-      };
-    }
-  }
-  if (checkTokenBudget && !admin) {
-    const cap = Number(cfg?.quota?.tokens_per_day || env?.JINX_DAILY_TOKEN_CAP || 0) || 0;
-    if (cap > 0) {
-      const tb = await checkDailyTokenBudget(env, user.id, cap, false);
-      if (!tb.ok) {
-        return {
-          allowed: false,
-          code: "TOKEN_BUDGET",
-          silent: false,
-          replyText: fa ? `\u26A1 \u0633\u0647\u0645\u06CC\u0647\u0654 \u062A\u0648\u06A9\u0646 \u06F2\u06F4 \u0633\u0627\u0639\u062A\u0647 \u062A\u0648 \u067E\u0631 \u0634\u062F\u0647 \u0627\u0633\u062A (${fmtExact(tb.used)} / ${fmtExact(tb.limit)} \u062A\u0648\u06A9\u0646).
-\u0628\u0631\u0627\u06CC \u062C\u0632\u0626\u06CC\u0627\u062A /tokens \u0631\u0627 \u0628\u0632\u0646 \u06CC\u0627 \u06A9\u0645\u06CC \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0627\u0645\u062A\u062D\u0627\u0646 \u06A9\u0646.` : `\u26A1 Your 24h token budget is reached (${fmtExact(tb.used)} / ${fmtExact(tb.limit)} tokens).
-Check /tokens for details or try again later.`,
-          toastText: `\u26A1 ${fmtTok(tb.used)}/${fmtTok(tb.limit)}`
-        };
-      }
-    }
-  }
-  return { allowed: true, code: "OK" };
+function help(fa) {
+  return fa ? "\u23F0 <b>\u06CC\u0627\u062F\u0622\u0648\u0631 \u0628\u0631\u0627\u06CC \u0647\u0645\u06CC\u0646 \u06AF\u0641\u062A\u06AF\u0648</b>\n\n<code>/remind \u06F2\u06F0 \u062F\u0642\u06CC\u0642\u0647 \u0627\u0633\u062A\u0631\u0627\u062D\u062A</code>\n<code>/remind \u06F1\u06F8:\u06F3\u06F0 \u062A\u0645\u0627\u0633 \u0628\u0627 \u062E\u0627\u0646\u0647</code>\n<code>/remind \u0647\u0631 \u0631\u0648\u0632 \u06F0\u06F9:\u06F0\u06F0 \u0645\u0631\u0648\u0631 \u0628\u0631\u0646\u0627\u0645\u0647</code>\n<code>/remind \u0647\u0631 \u062F\u0648\u0634\u0646\u0628\u0647 \u06F1\u06F0:\u06F0\u06F0 \u062C\u0644\u0633\u0647</code>\n\n\u0628\u0631\u0627\u06CC \u062A\u063A\u06CC\u06CC\u0631 \u0632\u0645\u0627\u0646 \u06CC\u0627 \u0644\u063A\u0648 /tasks \u0631\u0627 \u0628\u0632\u0646." : "\u23F0 <b>Remind this chat</b>\n\n<code>/remind 20m Take a break</code>\n<code>/remind 18:30 Call home</code>\n<code>/remind daily 09:00 Review plans</code>\n<code>/remind weekly mon 10:00 Team meeting</code>\n\nUse /tasks to postpone or cancel.";
 }
-var init_access = __esm({
-  "src/core/access.js"() {
-    init_tokens();
-    init_users();
+function localTime(sec, zone) {
+  const { dayKey, hhmm } = getLocalClock(sec, zone);
+  const seconds = sec % 60 ? ":" + String(sec % 60).padStart(2, "0") : "";
+  return `<code>${dayKey} ${hhmm}${seconds}</code>`;
+}
+function button(text, data) {
+  return { text, callback_data: "u:tasks:" + data };
+}
+async function handleRemind(env, msg, args, cfg, admin, fa) {
+  const chatId = msg.chat.id;
+  const zone = env.TIMEZONE || "Asia/Tehran";
+  if (cfg.tools.schedule === false) {
+    return sendMessage(env, chatId, fa ? "\u0632\u0645\u0627\u0646\u200C\u0628\u0646\u062F\u06CC \u063A\u06CC\u0631\u0641\u0639\u0627\u0644 \u0627\u0633\u062A." : "Scheduling is disabled.");
+  }
+  const parsed = parseReminder(args, now(), zone);
+  if (!parsed) return sendMessage(env, chatId, help(fa));
+  const gate = await evaluateAccess(env, {
+    user: msg.from,
+    chat: msg.chat,
+    cfg,
+    admin,
+    lang: fa ? "fa" : "en",
+    checkQuota: true
+  });
+  if (!gate.allowed) {
+    if (gate.replyText) await sendMessage(env, chatId, gate.replyText);
+    return;
+  }
+  const task = await scheduleTask(env, {
+    type: "reminder",
+    userId: msg.from.id,
+    chatId,
+    when: parsed.when,
+    messageId: msg.message_id,
+    payload: { message: parsed.message, plain: true }
+  });
+  if (task.duplicate) return;
+  if (task.error) return sendMessage(env, chatId, help(fa));
+  const title = fa ? "\u06CC\u0627\u062F\u0622\u0648\u0631 \u062B\u0628\u062A \u0634\u062F" : "Reminder scheduled";
+  const repeat = task.recurring ? fa ? " \xB7 \u062A\u06A9\u0631\u0627\u0631\u0634\u0648\u0646\u062F\u0647" : " \xB7 recurring" : "";
+  const text = `\u23F0 <b>${title}</b> #${task.task_id}${repeat}
+${localTime(task.run_at, zone)} \xB7 ${escHtml(zone)}
+${escHtml(parsed.message.slice(0, 240))}`;
+  return sendMessage(env, chatId, text, {
+    reply_markup: { inline_keyboard: [[button(fa ? "\u0645\u062F\u06CC\u0631\u06CC\u062A \u06CC\u0627\u062F\u0622\u0648\u0631\u0647\u0627" : "Manage tasks", "page:0")]] },
+    link_preview_options: { is_disabled: true }
+  });
+}
+async function taskPage(env, chatId, userId, admin, fa, page = 0) {
+  const zone = env.TIMEZONE || "Asia/Tehran";
+  const { results } = await env.DB.prepare(
+    `SELECT id, type, user_id, status, run_at, payload FROM tasks WHERE chat_id=?
+     AND status IN ('pending','running') ORDER BY run_at, id LIMIT ? OFFSET ?`
+  ).bind(chatId, PAGE_SIZE + 1, page * PAGE_SIZE).all();
+  if (!results.length && page) return taskPage(env, chatId, userId, admin, fa);
+  if (!results.length) return {
+    text: fa ? "\u{1F4ED} \u06A9\u0627\u0631 \u0641\u0639\u0627\u0644\u06CC \u0646\u062F\u0627\u0631\u06CC. \u0628\u0631\u0627\u06CC \u0633\u0627\u062E\u062A \u06CC\u0627\u062F\u0622\u0648\u0631 /remind \u0631\u0627 \u0628\u0632\u0646." : "\u{1F4ED} No active tasks. Use /remind to add one.",
+    reply_markup: { inline_keyboard: [] }
+  };
+  const lines = [`\u{1F4CB} <b>${fa ? "\u06A9\u0627\u0631\u0647\u0627\u06CC \u0641\u0639\u0627\u0644" : "Active tasks"}</b> \xB7 ${escHtml(zone)}`];
+  const keyboard = [];
+  for (const task of results.slice(0, PAGE_SIZE)) {
+    const p = jsonTry(task.payload, {}) || {};
+    const reminder = task.type === "reminder";
+    const detail = String((reminder ? p.message : p.goal) || "").replace(/\s+/g, " ").slice(0, 110);
+    const running = task.status === "running";
+    const state = running ? fa ? "\u062F\u0631 \u062D\u0627\u0644 \u0627\u062C\u0631\u0627" : "Running" : localTime(task.run_at, zone);
+    const repeat = p.recurring ? " \u{1F501}" : "";
+    lines.push(`${reminder ? "\u23F0" : "\u{1F916}"} <b>#${task.id}</b>  ${state}${repeat}
+${escHtml(detail)}`);
+    if (task.user_id !== userId && !admin) continue;
+    const suffix = `:${task.id}:${task.run_at}:${page}`;
+    const controls = [];
+    if (!running) {
+      controls.push(button(`#${task.id} ${fa ? "\u06F1\u06F0 \u062F\u0642\u06CC\u0642\u0647 \u0628\u0639\u062F\u062A\u0631" : "+10m"}`, "10" + suffix));
+      controls.push(button(`#${task.id} ${fa ? "\u06F1 \u0633\u0627\u0639\u062A \u0628\u0639\u062F\u062A\u0631" : "+1h"}`, "60" + suffix));
+    }
+    controls.push(button((fa ? "\u0644\u063A\u0648 #" : "Cancel #") + task.id, "ask" + suffix));
+    keyboard.push(controls);
+  }
+  const nav = [];
+  if (page) nav.push(button(fa ? "\u0642\u0628\u0644\u06CC" : "Previous", "page:" + (page - 1)));
+  nav.push(button(fa ? "\u062A\u0627\u0632\u0647\u200C\u0633\u0627\u0632\u06CC" : "Refresh", "page:" + page));
+  if (results.length > PAGE_SIZE) nav.push(button(fa ? "\u0628\u0639\u062F\u06CC" : "Next", "page:" + (page + 1)));
+  keyboard.push(nav);
+  return { text: lines.join("\n\n"), reply_markup: { inline_keyboard: keyboard } };
+}
+async function showTasks(env, msg, admin, fa) {
+  const { text, reply_markup } = await taskPage(env, msg.chat.id, msg.from.id, admin, fa);
+  return sendMessage(env, msg.chat.id, text, { reply_markup, link_preview_options: { is_disabled: true } });
+}
+async function handleTaskCallback(env, cb, cfg) {
+  const chat2 = cb.message.chat;
+  const user = cb.from;
+  const admin = await isAdmin(env, user.id);
+  const prefs = await getUserPrefs(env, user.id).catch(() => null);
+  const lang = resolveUserLang(prefs, user.language_code, cfg.lang.default);
+  const fa = lang.startsWith("fa");
+  const gate = await evaluateAccess(env, { user, chat: chat2, cfg, admin, lang });
+  if (!gate.allowed || chat2.type !== "private" && cfg.group_mode === "off") return;
+  const edit = ({ text, reply_markup }) => editMessageText(env, chat2.id, cb.message.message_id, text, {
+    reply_markup,
+    link_preview_options: { is_disabled: true }
+  }).catch((e) => {
+    if (!/message is not modified/i.test(e.message)) throw e;
+  });
+  const page = /^u:tasks(?::page:(\d{1,6}))?$/.exec(cb.data);
+  if (page) return edit(await taskPage(env, chat2.id, user.id, admin, fa, Number(page[1] || 0)));
+  const action = /^u:tasks:(10|60|ask|cancel):(\d+):(\d+):(\d{1,6})$/.exec(cb.data);
+  if (!action) return;
+  const [, op, id, expectedAt, index] = action;
+  const target = { id: Number(id), expectedAt: Number(expectedAt), chatId: chat2.id, userId: user.id, admin };
+  const stale = () => answerCallback(env, cb.id, fa ? "\u0627\u06CC\u0646 \u06A9\u0627\u0631 \u062A\u063A\u06CC\u06CC\u0631 \u06A9\u0631\u062F\u0647 \u06CC\u0627 \u0627\u062C\u0627\u0632\u0647\u0654 \u0648\u06CC\u0631\u0627\u06CC\u0634\u0634 \u0631\u0627 \u0646\u062F\u0627\u0631\u06CC. /tasks \u0631\u0627 \u0628\u0632\u0646." : "Task changed or unavailable to you. Open /tasks again.", true);
+  if (op === "ask") {
+    const task = await env.DB.prepare(
+      `SELECT payload FROM tasks WHERE id=? AND chat_id=? AND run_at=? AND (user_id=? OR ?=1)
+       AND status IN ('pending','running')`
+    ).bind(target.id, chat2.id, target.expectedAt, user.id, admin ? 1 : 0).first();
+    if (!task) return stale();
+    const p = jsonTry(task.payload, {}) || {};
+    const body = fa ? `\u06A9\u0627\u0631 #${id} \u0648 \u062A\u0645\u0627\u0645 \u062A\u06A9\u0631\u0627\u0631\u0647\u0627\u06CC\u0634 \u0644\u063A\u0648 \u0634\u0648\u062F\u061F` : `Cancel task #${id} and all future runs?`;
+    return edit({
+      text: body + "\n" + escHtml(String(p.message || p.goal || "").slice(0, 160)),
+      reply_markup: { inline_keyboard: [[
+        button(fa ? "\u0628\u0644\u0647\u060C \u0644\u063A\u0648 \u0634\u0648\u062F" : "Yes, cancel", `cancel:${id}:${expectedAt}:${index}`),
+        button(fa ? "\u0628\u0627\u0632\u06AF\u0634\u062A" : "Go back", "page:" + index)
+      ]] }
+    });
+  }
+  const changed = op === "cancel" ? await cancelTask(env, target) : await postponeTask(env, { ...target, minutes: Number(op) });
+  if (!changed) return stale();
+  const result = await taskPage(env, chat2.id, user.id, admin, fa, Number(index));
+  const notice = op === "cancel" ? fa ? `\u06A9\u0627\u0631 #${id} \u0644\u063A\u0648 \u0634\u062F.` : `Cancelled #${id}.` : fa ? `\u06A9\u0627\u0631 #${id} \u0628\u0647 \u0627\u0646\u062F\u0627\u0632\u0647\u0654 ${op} \u062F\u0642\u06CC\u0642\u0647 \u0639\u0642\u0628 \u0627\u0641\u062A\u0627\u062F.` : `Postponed #${id} by ${op} minutes.`;
+  return edit({ ...result, text: "\u2705 " + notice + "\n\n" + result.text });
+}
+var PAGE_SIZE, DAYS, FA_DAYS, DURATIONS;
+var init_tasks2 = __esm({
+  "src/bot/tasks.js"() {
+    init_access();
+    init_prefs();
+    init_schedule();
+    init_settings();
+    init_tasks();
+    init_tg();
     init_util();
+    PAGE_SIZE = 5;
+    DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    FA_DAYS = ["\u062F\u0648\u0634\u0646\u0628\u0647", "\u0633\u0647\u0634\u0646\u0628\u0647", "\u0686\u0647\u0627\u0631\u0634\u0646\u0628\u0647", "\u067E\u0646\u062C\u0634\u0646\u0628\u0647", "\u062C\u0645\u0639\u0647", "\u0634\u0646\u0628\u0647", "\u06CC\u06A9\u0634\u0646\u0628\u0647"];
+    DURATIONS = { s: 1, \u062B\u0627\u0646\u06CC\u0647: 1, m: 60, h: 3600, d: 86400, \u062F\u0642\u06CC\u0642\u0647: 60, \u0633\u0627\u0639\u062A: 3600, \u0631\u0648\u0632: 86400 };
   }
 });
 
@@ -25865,7 +26140,8 @@ var init_command_registry = __esm({
       { command: "export", aliases: [], fa: "\u062E\u0631\u0648\u062C\u06CC \u06AF\u0641\u062A\u06AF\u0648 (Markdown / JSON / HTML)", en: "Export chat history (md/json/html)", category: "chat", inMenu: true },
       { command: "pin", aliases: [], fa: "\u0633\u0646\u062C\u0627\u0642 \u0646\u06A9\u062A\u0647 \u06CC\u0627 \u067E\u06CC\u0627\u0645 \u0645\u0647\u0645 \u062F\u0631 \u062D\u0627\u0641\u0638\u0647", en: "Pin an important note/message", category: "memory", inMenu: true },
       { command: "pins", aliases: [], fa: "\u0645\u0634\u0627\u0647\u062F\u0647 \u0648 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0646\u06A9\u062A\u0647\u200C\u0647\u0627\u06CC \u0633\u0646\u062C\u0627\u0642\u200C\u0634\u062F\u0647", en: "View & manage pinned notes", category: "memory", inMenu: true },
-      { command: "tasks", aliases: [], fa: "\u062A\u0633\u06A9\u200C\u0647\u0627 \u0648 \u06CC\u0627\u062F\u0622\u0648\u0631\u0647\u0627\u06CC \u0641\u0639\u0627\u0644", en: "Active scheduled tasks", category: "productivity", inMenu: true },
+      { command: "remind", aliases: [], fa: "\u0633\u0627\u062E\u062A \u06CC\u0627\u062F\u0622\u0648\u0631 \u0628\u062F\u0648\u0646 \u0645\u0635\u0631\u0641 \u062A\u0648\u06A9\u0646", en: "Schedule a reminder without model tokens", category: "productivity", inMenu: true },
+      { command: "tasks", aliases: [], fa: "\u0645\u0634\u0627\u0647\u062F\u0647\u060C \u062A\u0639\u0648\u06CC\u0642 \u06CC\u0627 \u0644\u063A\u0648 \u06A9\u0627\u0631\u0647\u0627", en: "View, postpone or cancel tasks", category: "productivity", inMenu: true },
       { command: "watch", aliases: ["watchers"], fa: "\u062F\u06CC\u062F\u0647\u200C\u0628\u0627\u0646 \u06F2\u06F4/\u06F7 \u0628\u062F\u0648\u0646 \u0645\u0635\u0631\u0641 \u062A\u0648\u06A9\u0646 \u0648 \u0648\u0628\u200C\u0647\u0648\u06A9", en: "Zero-token 24/7 watchers & webhooks", category: "autonomy", inMenu: true },
       { command: "mission", aliases: ["missions"], fa: "\u0645\u0627\u0645\u0648\u0631\u06CC\u062A\u200C\u0647\u0627\u06CC \u062E\u0648\u062F\u06A9\u0627\u0631 \u0628\u0644\u0646\u062F\u0645\u062F\u062A \u0628\u0627 \u062D\u0627\u0641\u0638\u0647", en: "Long-horizon autonomous missions", category: "autonomy", inMenu: true },
       { command: "quiet", aliases: ["dnd"], fa: "\u062A\u0646\u0638\u06CC\u0645 \u0633\u0627\u0639\u0627\u062A \u0633\u06A9\u0648\u062A \u0648 \u0633\u0642\u0641 \u062A\u0648\u06A9\u0646 \u067E\u0633\u200C\u0632\u0645\u06CC\u0646\u0647", en: "Quiet hours & background token cap", category: "autonomy", inMenu: true },
@@ -26679,29 +26955,10 @@ Just write anything \u2014 or start from /menu.`;
       await handleSkillsCommand(env, msg.chat.id, args, admin, fa);
       return;
     }
-    case "tasks": {
-      const r = await env.DB.prepare(
-        `SELECT id, type, status, run_at, payload FROM tasks WHERE chat_id = ? AND status IN ('pending','running') ORDER BY run_at ASC LIMIT 15`
-      ).bind(msg.chat.id).all();
-      const items = r.results || [];
-      if (!items.length) {
-        await say(env, msg.chat.id, fa ? "\u{1F4ED} \u062A\u0633\u06A9 \u0641\u0639\u0627\u0644\u06CC \u0646\u062F\u0627\u0631\u06CC." : "\u{1F4ED} No active tasks.");
-        return;
-      }
-      const lines = items.map((t) => {
-        let p = {};
-        try {
-          p = JSON.parse(t.payload);
-        } catch {
-        }
-        const when = new Date(t.run_at * 1e3).toISOString().slice(0, 16).replace("T", " ");
-        const what = t.type === "reminder" ? String(p.message || "") : `\u{1F916} ${String(p.goal || "")}`;
-        return `\u2022 <code>#${t.id}</code> ${t.type === "reminder" ? "\u23F0" : "\u{1F916}"} ${when} UTC
-  ${what.slice(0, 100)}`;
-      });
-      await sendMessage(env, msg.chat.id, (fa ? "\u{1F4CB} <b>\u062A\u0633\u06A9\u200C\u0647\u0627\u06CC \u0641\u0639\u0627\u0644 \u062A\u0648:</b>\n\n" : "\u{1F4CB} <b>Your active tasks:</b>\n\n") + lines.join("\n"), { link_preview_options: { is_disabled: true } });
-      return;
-    }
+    case "remind":
+      return handleRemind(env, msg, text.slice(1 + raw.length), cfg, admin, fa);
+    case "tasks":
+      return showTasks(env, msg, admin, fa);
     case "watch":
     case "watchers": {
       const subParts = args.trim().split(/\s+/).filter(Boolean);
@@ -26838,7 +27095,7 @@ Just write anything \u2014 or start from /menu.`;
     }
     case "quiet":
     case "dnd": {
-      const a = args.trim();
+      const a = asciiDigits(args.trim());
       const prefs = await getAutonomyPrefs(env, from.id, msg.chat.id);
       if (a.toLowerCase() === "off" || a.toLowerCase() === "disable") {
         await saveAutonomyPrefs(env, from.id, msg.chat.id, { quiet_start: "", quiet_end: "" });
@@ -26881,7 +27138,9 @@ Set: <code>/quiet 23:00-07:30</code> \u2022 Off: <code>/quiet off</code> \u2022 
       const sub = (subParts[0] || "status").toLowerCase();
       if (sub === "now" || sub === "flush") {
         const r = await flushDigestForUser(env, from.id, msg.chat.id, { force: true });
-        if (!r.flushed) {
+        if (r.busy) {
+          await say(env, msg.chat.id, fa ? "\u0627\u0631\u0633\u0627\u0644 \u062E\u0644\u0627\u0635\u0647 \u062F\u0631 \u062C\u0631\u06CC\u0627\u0646 \u0627\u0633\u062A." : "Digest delivery is in progress.");
+        } else if (!r.flushed) {
           await say(env, msg.chat.id, fa ? "\u{1F4ED} \u0647\u06CC\u0686 \u0645\u0648\u0631\u062F\u06CC \u062F\u0631 \u0635\u0641 \u062E\u0644\u0627\u0635\u0647\u0654 \u0631\u0648\u0632\u0627\u0646\u0647 \u0646\u06CC\u0633\u062A." : "\u{1F4ED} Digest queue is empty.");
         }
         return;
@@ -26892,7 +27151,7 @@ Set: <code>/quiet 23:00-07:30</code> \u2022 Off: <code>/quiet off</code> \u2022 
         return;
       }
       const prefs = await getAutonomyPrefs(env, from.id, msg.chat.id);
-      const pending = await env.DB.prepare("SELECT COUNT(*) AS c FROM digest_queue WHERE user_id = ? AND flushed_at IS NULL").bind(from.id).first().catch(() => ({ c: 0 }));
+      const pending = await env.DB.prepare("SELECT COUNT(*) AS c FROM digest_queue WHERE user_id = ? AND chat_id = ? AND flushed_at IS NULL").bind(from.id, msg.chat.id).first().catch(() => ({ c: 0 }));
       await sendMessage(env, msg.chat.id, fa ? `\u{1F305} <b>\u062E\u0644\u0627\u0635\u0647\u0654 \u0647\u0648\u0634\u0645\u0646\u062F \u0631\u0648\u0632\u0627\u0646\u0647</b>
 
 \u2022 \u0632\u0645\u0627\u0646 \u0627\u0631\u0633\u0627\u0644: <b>${escHtml(prefs.digest_time)}</b> (${escHtml(prefs.timezone)})
@@ -26912,6 +27171,10 @@ Set: <code>/quiet 23:00-07:30</code> \u2022 Off: <code>/quiet off</code> \u2022 
     case "cron": {
       if (!admin) {
         await say(env, msg.chat.id, fa ? "\u26D4\uFE0F \u062F\u0633\u062A\u0648\u0631 /heartbeat \u0645\u062E\u0635\u0648\u0635 \u0627\u062F\u0645\u06CC\u0646 \u0627\u0633\u062A." : "\u26D4\uFE0F /heartbeat is restricted to the admin.");
+        return;
+      }
+      if (msg.chat.type !== "private" || msg.chat.id !== from.id) {
+        await say(env, msg.chat.id, fa ? "\u0628\u0631\u0627\u06CC \u062F\u06CC\u062F\u0646 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u06A9\u0631\u0648\u0646\u060C \u062F\u0633\u062A\u0648\u0631 /heartbeat \u0631\u0627 \u062F\u0631 \u06AF\u0641\u062A\u200C\u0648\u06AF\u0648\u06CC \u062E\u0635\u0648\u0635\u06CC \u0628\u0627 \u0631\u0628\u0627\u062A \u0628\u0641\u0631\u0633\u062A." : "Open a private chat with the bot and send /heartbeat to view cron settings.");
         return;
       }
       const ov = await getAutonomousOverview(env);
@@ -27491,24 +27754,8 @@ async function handleUserCallback(env, cb) {
     }
     return;
   }
-  if (data === "u:tasks") {
-    const r = await env.DB.prepare(
-      `SELECT id, type, status, run_at, payload FROM tasks WHERE chat_id = ? AND status IN ('pending','running') ORDER BY run_at ASC LIMIT 15`
-    ).bind(chatId).all();
-    const items = r.results || [];
-    const body = items.length ? (fa ? "\u{1F4CB} <b>\u062A\u0633\u06A9\u200C\u0647\u0627\u06CC \u0641\u0639\u0627\u0644:</b>\n\n" : "\u{1F4CB} <b>Active tasks:</b>\n\n") + items.map((t) => {
-      let p = {};
-      try {
-        p = JSON.parse(t.payload);
-      } catch {
-      }
-      return `\u2022 <code>#${t.id}</code> ${new Date(t.run_at * 1e3).toISOString().slice(0, 16).replace("T", " ")} UTC \u2014 ${String(t.type === "reminder" ? p.message : p.goal || "").slice(0, 80)}`;
-    }).join("\n") : fa ? "\u{1F4ED} \u062A\u0633\u06A9 \u0641\u0639\u0627\u0644\u06CC \u0646\u062F\u0627\u0631\u06CC." : "\u{1F4ED} No active tasks.";
-    try {
-      await editMessageText(env, chatId, cb.message.message_id, body, { link_preview_options: { is_disabled: true } });
-    } catch {
-    }
-    return;
+  if (data === "u:tasks" || data.startsWith("u:tasks:")) {
+    return handleTaskCallback(env, cb, cfg);
   }
   if (data === "u:memory") {
     const r = await env.DB.prepare("SELECT kind, content FROM memories WHERE chat_id = ? ORDER BY ts DESC LIMIT 8").bind(chatId).all();
@@ -27847,6 +28094,7 @@ async function sendSkillsList(env, chatId, fa, admin = false) {
 }
 var init_commands = __esm({
   "src/bot/commands.js"() {
+    init_tasks2();
     init_client();
     init_command_registry();
     init_doctor();
@@ -27858,6 +28106,7 @@ var init_commands = __esm({
     init_knowledge();
     init_log();
     init_model_context();
+    init_schedule();
     init_settings();
     init_slots();
     init_tg();
@@ -28275,6 +28524,7 @@ async function viewLimits(env) {
 }
 async function viewSchedule(env) {
   const cfg = await getConfig(env);
+  const zone = env.TIMEZONE || "Asia/Tehran";
   const r = await env.DB.prepare(
     `SELECT id, type, status, run_at, attempts, payload FROM tasks ORDER BY (status IN ('pending','running')) DESC, run_at DESC LIMIT 12`
   ).all();
@@ -28285,10 +28535,11 @@ async function viewSchedule(env) {
     } catch {
     }
     const what = t.type === "reminder" ? String(p.message || "") : String(p.goal || "");
+    const { dayKey, hhmm } = getLocalClock(t.run_at, zone);
     const icon = t.status === "pending" ? "\u23F3" : t.status === "running" ? "\u{1F3C3}" : t.status === "done" ? "\u2705" : t.status === "cancelled" ? "\u{1F6AB}" : "\u274C";
-    return `${icon} <code>#${t.id}</code> [${t.type}] ${escHtml(what.slice(0, 60))} \u2192 <code>${new Date(t.run_at * 1e3).toISOString().slice(0, 16).replace("T", " ")}</code>`;
+    return `${icon} <code>#${t.id}</code> [${t.type}] ${escHtml(what.slice(0, 60))} \u2192 <code>${dayKey} ${hhmm}</code>`;
   });
-  const text = `\u23F0 <b>\u0632\u0645\u0627\u0646\u200C\u0628\u0646\u062F\u06CC \u0648 \u06F2\u06F4/\u06F7</b>
+  const text = `\u23F0 <b>\u0632\u0645\u0627\u0646\u200C\u0628\u0646\u062F\u06CC \u0648 \u06F2\u06F4/\u06F7</b> \xB7 ${escHtml(zone)}
 
 <b>\u062D\u0627\u0644\u062A \u062E\u0648\u062F\u0645\u062E\u062A\u0627\u0631:</b> ${cfg.autonomous.enabled ? "\u0631\u0648\u0634\u0646 \u2705" : "\u062E\u0627\u0645\u0648\u0634"} (\u0647\u0631 ${cfg.autonomous.interval_min} \u062F\u0642\u06CC\u0642\u0647)
 <blockquote expandable>${escHtml(cfg.autonomous.prompt.slice(0, 300))}</blockquote>
@@ -29150,6 +29401,7 @@ var init_admin = __esm({
   "src/bot/admin.js"() {
     init_client();
     init_commands();
+    init_schedule();
     init_command_registry();
     init_doctor();
     init_format();
@@ -29850,12 +30102,15 @@ CREATE TABLE IF NOT EXISTS autonomy_prefs (
 // migrations/0007_skills_and_coding_v25.sql
 var skills_and_coding_v25_default = "-- Jinx Harness v2.5.0 \u2014 Official GitHub Skill Installer, Companion Skill Resources & Coding Workspace Snapshots\n\n-- Tracks upstream provenance, commit SHA, checksum, and security audit notes for installed skills (GitHub or manual)\nCREATE TABLE IF NOT EXISTS skill_sources (\n  skill_id       TEXT PRIMARY KEY,\n  source_type    TEXT NOT NULL DEFAULT 'manual',   -- 'github' | 'manual'\n  repo_owner     TEXT NOT NULL DEFAULT '',\n  repo_name      TEXT NOT NULL DEFAULT '',\n  branch         TEXT NOT NULL DEFAULT 'main',\n  subpath        TEXT NOT NULL DEFAULT '',\n  source_url     TEXT NOT NULL DEFAULT '',\n  commit_sha     TEXT NOT NULL DEFAULT '',\n  checksum       TEXT NOT NULL DEFAULT '',\n  security_notes TEXT NOT NULL DEFAULT '',\n  installed_at   INTEGER NOT NULL,\n  updated_at     INTEGER NOT NULL\n);\n\n-- Stores companion reference/template/example files shipped alongside official GitHub SKILL.md packages\nCREATE TABLE IF NOT EXISTS skill_resources (\n  skill_id   TEXT NOT NULL,\n  rel_path   TEXT NOT NULL,\n  content    TEXT NOT NULL,\n  size       INTEGER NOT NULL,\n  updated_at INTEGER NOT NULL,\n  PRIMARY KEY (skill_id, rel_path)\n);\nCREATE INDEX IF NOT EXISTS idx_skill_resources_skill ON skill_resources(skill_id);\n\n-- Git-like immutable snapshots for the persistent coding workspace (project_snapshot / project_diff / project_rollback)\nCREATE TABLE IF NOT EXISTS ws_snapshots (\n  id         INTEGER PRIMARY KEY AUTOINCREMENT,\n  project_id INTEGER NOT NULL REFERENCES ws_projects(id) ON DELETE CASCADE,\n  label      TEXT NOT NULL DEFAULT '',\n  files_json TEXT NOT NULL,\n  file_count INTEGER NOT NULL DEFAULT 0,\n  total_size INTEGER NOT NULL DEFAULT 0,\n  created_at INTEGER NOT NULL\n);\nCREATE INDEX IF NOT EXISTS idx_ws_snapshots_project ON ws_snapshots(project_id, id DESC);\n";
 
+// migrations/0008_task_claims.sql
+var task_claims_default = "-- Separate the scheduled time from a worker's renewable claim. On upgrade\n-- older running jobs have no live worker and may have a saved continuation.\nALTER TABLE tasks ADD COLUMN claim_id TEXT;\nALTER TABLE tasks ADD COLUMN lease_until INTEGER;\nUPDATE tasks SET status = 'pending', attempts = 0 WHERE status = 'running';\nCREATE INDEX idx_tasks_lease ON tasks(lease_until) WHERE status = 'running';\n\n-- A replayed Telegram command must not create another scheduled reminder.\nALTER TABLE tasks ADD COLUMN source_message_id INTEGER;\nCREATE UNIQUE INDEX idx_tasks_message ON tasks(chat_id, source_message_id)\n  WHERE source_message_id IS NOT NULL;\nCREATE INDEX idx_digest_chat_pending ON digest_queue(user_id, chat_id, created_at)\n  WHERE flushed_at IS NULL;\n";
+
 // portable/runtime.mjs
 var import_node_fs = __toESM(require("node:fs"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
 var import_node_http = __toESM(require("node:http"), 1);
 var import_node_os = __toESM(require("node:os"), 1);
-var import_node_crypto5 = __toESM(require("node:crypto"), 1);
+var import_node_crypto6 = __toESM(require("node:crypto"), 1);
 init_jinx_sec();
 function loadDotEnv(file) {
   const out = {};
@@ -29985,7 +30240,7 @@ async function openSqlJs(dbPath) {
   let dirty = false;
   function snapshot(target) {
     import_node_fs.default.mkdirSync(import_node_path.default.dirname(target), { recursive: true });
-    const temp = target + "." + import_node_crypto5.default.randomUUID() + ".tmp";
+    const temp = target + "." + import_node_crypto6.default.randomUUID() + ".tmp";
     try {
       const bytes = db.export();
       db.exec("PRAGMA foreign_keys = ON");
@@ -30453,7 +30708,7 @@ var ALLOWED_UPDATES = [
 var OFFSET_NS = "portable::runtime";
 var OFFSET_KEY = "tg_offset";
 function sha2562(s) {
-  return import_node_crypto5.default.createHash("sha256").update(String(s)).digest();
+  return import_node_crypto6.default.createHash("sha256").update(String(s)).digest();
 }
 function tokenOk(req, u, secret) {
   if (!secret) return false;
@@ -30463,7 +30718,7 @@ function tokenOk(req, u, secret) {
   if (!given) return false;
   const a = sha2562(given);
   const b = sha2562(secret);
-  return a.length === b.length && import_node_crypto5.default.timingSafeEqual(a, b);
+  return a.length === b.length && import_node_crypto6.default.timingSafeEqual(a, b);
 }
 function oneCount(db, sql, ...params) {
   try {
@@ -31397,7 +31652,10 @@ var JinxEngine = class {
     let next = now2 + HEARTBEAT_MS;
     try {
       const due = await this.env.DB.prepare(
-        "SELECT MIN(run_at) * 1000 AS m FROM tasks WHERE status IN ('pending','running')"
+        `SELECT MIN(next_at) * 1000 AS m FROM (
+          SELECT MIN(run_at) AS next_at FROM tasks WHERE status='pending'
+          UNION ALL SELECT MIN(lease_until) FROM tasks WHERE status='running'
+        )`
       ).first();
       if (due?.m != null && due.m < next) next = due.m;
       const { getConfig: getConfig2 } = await Promise.resolve().then(() => (init_settings(), settings_exports));
@@ -31435,7 +31693,8 @@ var MIGRATIONS = [
   ["0004_memory_scope.sql", memory_scope_default],
   ["0005_tokens_analytics.sql", tokens_analytics_default],
   ["0006_autonomous_247.sql", autonomous_247_default],
-  ["0007_skills_and_coding_v25.sql", skills_and_coding_v25_default]
+  ["0007_skills_and_coding_v25.sql", skills_and_coding_v25_default],
+  ["0008_task_claims.sql", task_claims_default]
 ];
 async function main() {
   const cfg = config();

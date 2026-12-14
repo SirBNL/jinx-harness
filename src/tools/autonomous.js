@@ -359,7 +359,7 @@ const autonomousTools = [
         type: "function",
         function: {
           name: "digest_flush",
-          description: "Immediately send all queued quiet-hours digest items to the user now.",
+          description: "Send up to 25 queued quiet-hours digest items for the requesting user in this chat.",
           parameters: { type: "object", properties: {} }
         }
       }

@@ -387,9 +387,22 @@ async function check(name, fn) {
     });
     let llmCalled = false;
     const evRow = await env.DB.prepare('SELECT * FROM autonomous_events WHERE id = ?').bind(enq.id).first();
-    const r = await auto.processAutonomousEvent(env, evRow, { agentRunner: async () => { llmCalled = true; return { ok: true, finalText: 'x' }; } });
-    assert.equal(llmCalled, false, 'LLM must not be called when background token budget is exhausted');
-    assert.equal(r.outcome, 'budget_fallback');
+    const previousFetch = globalThis.fetch;
+    try {
+      let delivered = false;
+      globalThis.fetch = async (url, opts) => {
+        assert.match(url, /\/sendMessage$/);
+        const payload = JSON.parse(opts.body);
+        assert.equal(payload.chat_id, 22);
+        assert.match(payload.text, /Direct fallback/);
+        delivered = true;
+        return mockResp({ ok: true, result: { message_id: 1 } });
+      };
+      const r = await auto.processAutonomousEvent(env, evRow, { agentRunner: async () => { llmCalled = true; return { ok: true, finalText: 'x' }; } });
+      assert.equal(llmCalled, false, 'LLM must not be called when background token budget is exhausted');
+      assert.equal(delivered, true);
+      assert.equal(r.outcome, 'budget_fallback');
+    } finally { globalThis.fetch = previousFetch; }
   });
 
   await check('[[SILENT]] / [[NOOP]] suppression marks event silent without spamming user', async () => {

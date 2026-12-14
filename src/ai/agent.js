@@ -19,7 +19,6 @@ import { getUserPrefs, stylePromptDirective } from "../core/prefs.js";
 import { analyzeContextBudget, isContextOverflow, smartCompactTranscript } from "../lib/compact.js";
 import { mdToTgHtml, premiumize } from "../lib/format.js";
 import { buildAmbientArchiveSummary } from "../lib/knowledge.js";
-import { kickEngine } from "../lib/kick.js";
 import { logEvent, notifyAdmin } from "../lib/log.js";
 import { detectModelContext, estimateMessageTokens, estimateTranscriptTokens, learnContextFromError } from "../lib/model-context.js";
 import { composeRichDoc, harvestUrls, hasImageRefs, imageUrlsOf, splitImageRefs, stripImagesForFallback } from "../lib/richmedia.js";
@@ -295,6 +294,7 @@ async function runAgent(env, req) {
   let cancelCache = { at: 0, val: false };
   const checkCancelled = async () => {
     if (runAbort.signal.aborted) return true;
+    if (req.taskRun && !await req.taskRun.isCurrent()) return true;
     if (Date.now() - cancelCache.at < 12e3) return cancelCache.val;
     cancelCache = { at: Date.now(), val: await isCancelled(env, req.chat.id).catch(() => false) };
     if (cancelCache.val) subreq.used++;
@@ -946,9 +946,7 @@ async function runAgent(env, req) {
         }
         // Reset partial streaming counters for the next turn after tools complete
         lastDraftLen = 0;
-        if (req.taskId) {
-          await persistJobProgress(env, req.taskId, msgs, "running", now() + 20);
-        }
+        if (req.taskRun) await req.taskRun.saveProgress(msgs);
         continue;
       }
       const content = (m.content || "").trim();
@@ -1187,6 +1185,9 @@ async function runAgent(env, req) {
     stopTyping();
     await draftCtrl.close();
     const isAdminPrivateChat = !!(snap.admin_id && snap.admin_id === req.chat.id);
+    if (req.taskRun && !await req.taskRun.isCurrent()) {
+      return { ok: true, stopped: true, iterations, toolCalls: ctx.toolCalls };
+    }
     if (stopped || await checkCancelled()) {
       await clearCancellation(env, req.chat.id).catch(() => {
       });
@@ -1197,15 +1198,13 @@ async function runAgent(env, req) {
         } catch {
         }
       }
-      if (req.taskId) {
-        await env.DB.prepare(`UPDATE tasks SET status = 'cancelled', finished_at = ? WHERE id = ?`).bind(now(), req.taskId).run();
-      }
       return { ok: true, stopped: true, iterations, toolCalls: ctx.toolCalls };
     }
-    if (!finalMsg && req.source === "job" && req.taskId) {
-      const next = now() + 15;
-      await persistJobProgress(env, req.taskId, msgs, "running", next);
-      kickEngine(env);
+    if (!finalMsg && req.taskRun) {
+      if (exitReason === "provider_error") {
+        return { ok: false, error: lastError || "Provider failed", iterations, toolCalls: ctx.toolCalls };
+      }
+      await req.taskRun.saveProgress(msgs);
       return { ok: true, continued: true, iterations, toolCalls: ctx.toolCalls };
     }
     if (!finalMsg) {
@@ -1240,7 +1239,6 @@ async function runAgent(env, req) {
     const closedText = closeOpenFences(rawFinal);
     const finalText = closedText + (truncated ? "\n\n" + (fa ? "_\u067E\u0627\u0633\u062E \u0628\u0647 \u0633\u0642\u0641 \u0637\u0648\u0644 \u0631\u0633\u06CC\u062F \u0648 \u0646\u06CC\u0645\u0647\u200C\u06A9\u0627\u0631\u0647 \u0645\u0627\u0646\u062F \u2014 \u0628\u06AF\u0648 \xAB\u0627\u062F\u0627\u0645\u0647 \u0628\u062F\u0647\xBB \u062A\u0627 \u06A9\u0627\u0645\u0644\u0634 \u06A9\u0646\u0645._" : '_The answer hit the length limit \u2014 say "continue" and I will finish it._') : "");
     if (isBgJob && (/^\s*(?:\[\[SILENT\]\]|\[\[NOOP\]\]|SILENT|NOOP)\s*$/i.test(finalText) || (finalText.includes("[[SILENT]]") && finalText.length < 48))) {
-      if (req.taskId) await completeTask(env, req.taskId, "(silent)");
       void logEvent(env, {
         type: "agent_run",
         actor: req.user?.id,
@@ -1252,7 +1250,6 @@ async function runAgent(env, req) {
       return { ok: false, iterations, toolCalls: 0, error: "empty response" };
     }
     if (!finalText.trim() && ctx.toolCalls > 0) {
-      if (req.taskId) await completeTask(env, req.taskId, "(delivered via tools)");
       void logEvent(env, {
         type: "agent_run",
         actor: req.user?.id,
@@ -1491,9 +1488,8 @@ async function runAgent(env, req) {
     if (req.source === "private" || req.source === "group" || (isBgJob && delivered)) {
       await env.DB.prepare("INSERT INTO messages (chat_id, user_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)").bind(req.chat.id, null, "assistant", finalText.slice(0, 12e3), now(), JSON.stringify({ source: req.source, tools: ctx.toolCalls, via: deliveredHow })).run();
     }
-    if (req.taskId) {
-      await completeTask(env, req.taskId, finalText.slice(0, 4e3));
-      kickEngine(env);
+    if (req.taskRun && !delivered) {
+      return { ok: false, deliveryFailed: true, iterations, toolCalls: ctx.toolCalls };
     }
     void logEvent(env, {
       type: "agent_run",
@@ -1511,43 +1507,6 @@ async function runAgent(env, req) {
     } catch {
     }
   }
-}
-async function completeTask(env, taskId, result) {
-  await env.DB.prepare(`UPDATE tasks SET status = 'done', finished_at = ?, result = ? WHERE id = ?`).bind(now(), result, taskId).run();
-  const t = await env.DB.prepare("SELECT * FROM tasks WHERE id = ?").bind(taskId).first();
-  if (t) {
-    let payload = {};
-    try {
-      payload = JSON.parse(t.payload);
-    } catch {
-    }
-    if (payload.recurring && payload.when) {
-      const { advanceRecurring: advanceRecurring2 } = await import("../tools/schedule.js");
-      const nextAt = advanceRecurring2({ ...t, payload }, now(), env.TIMEZONE || "Asia/Tehran");
-      if (nextAt) {
-        payload.history = [];
-        await env.DB.prepare(`UPDATE tasks SET status = 'pending', run_at = ?, attempts = 0, payload = ? WHERE id = ?`).bind(nextAt, JSON.stringify(payload), taskId).run();
-      }
-    }
-  }
-}
-async function persistJobProgress(env, taskId, msgs, status, runAt) {
-  const history = msgs.slice(1);
-  let acc = 0;
-  const kept = [];
-  for (let i = history.length - 1; i >= 0 && acc < 6e4; i--) {
-    const c = JSON.stringify(history[i]);
-    acc += c.length;
-    kept.unshift(history[i]);
-  }
-  const t = await env.DB.prepare("SELECT payload FROM tasks WHERE id = ?").bind(taskId).first();
-  let payload = {};
-  try {
-    payload = t ? JSON.parse(t.payload) : {};
-  } catch {
-  }
-  payload.history = kept.slice(-50);
-  await env.DB.prepare("UPDATE tasks SET status = ?, run_at = ?, payload = ? WHERE id = ?").bind(status, runAt, JSON.stringify(payload), taskId).run();
 }
 var DELIVERY_TOOLS = /* @__PURE__ */ new Set(["send_file", "export_project", "send_photo", "send_message", "ask_user"]);
 var STANDALONE_PAGE = /<!doctype\s+html|<html[\s>]|<script\b/i;

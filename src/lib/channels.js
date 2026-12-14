@@ -72,20 +72,20 @@ async function userAuthorityOver(env, chatId, userId) {
   }
 }
 var liveAuthCache = /* @__PURE__ */ new Map();
-async function liveAuthorityStillValid(env, chatId, userId) {
+async function liveAuthorityStillValid(env, chatId, userId, { fresh = false } = {}) {
   if (!userId) return { ok: false, at: 0 };
   const key = chatId + ":" + userId;
   const nowMs = Date.now();
-  const ttlMs = Math.max(0, Number(env.JINX_LIVE_AUTH_TTL_MS) || 45e3);
+  const ttlMs = Math.max(0, Number(env.JINX_LIVE_AUTH_TTL_MS ?? 45e3));
   const hit = liveAuthCache.get(key);
-  if (hit && hit.ok && nowMs - hit.at < ttlMs) return hit;
+  if (!fresh && hit && hit.ok && nowMs - hit.at < ttlMs) return hit;
   const ok = await userAuthorityOver(env, chatId, userId) !== null;
   const rec = { ok, at: nowMs };
   if (liveAuthCache.size > 512) liveAuthCache.clear();
   liveAuthCache.set(key, rec);
   return rec;
 }
-async function ensureManageable(env, chatId, userId, isOwner, need) {
+async function ensureManageable(env, chatId, userId, isOwner, need, options) {
   const bot = await botMembershipIn(env, chatId);
   if (!bot) {
     return { ok: false, error: `I am not a member of chat ${chatId} (or it is not visible to me), so I cannot act on it.` };
@@ -108,7 +108,7 @@ async function ensureManageable(env, chatId, userId, isOwner, need) {
   // v2.1.1 security: no god-bypass — the bot admin gets channel authority
   // only through the same doors as everyone else (ACL or live ownership),
   // unless the operator explicitly opts back in with JINX_ADMIN_ALL_CHATS=1.
-  const adminOverride = /^1|true|yes$/i.test(String(env.JINX_ADMIN_ALL_CHATS || ""));
+  const adminOverride = /^(1|true|yes)$/i.test(String(env.JINX_ADMIN_ALL_CHATS || ""));
   if (!isOwner || !adminOverride) {
     const secAuth = await JinxSec.chatAuthority(env, chatId, userId);
     const registered = secAuth !== null || await JinxSec.chatRegistered(env, chatId);
@@ -121,7 +121,7 @@ async function ensureManageable(env, chatId, userId, isOwner, need) {
           error: `Backend access list: user ${userId} is not authorized for ${needManage ? "managing" : "posting to"} chat ${chatId}. Only the person who added the bot to this chat, or someone they explicitly granted access to, may direct it.`
         };
       }
-      const live = await liveAuthorityStillValid(env, chatId, userId);
+      const live = await liveAuthorityStillValid(env, chatId, userId, options);
       if (!live.ok) {
         return {
           ok: false,
