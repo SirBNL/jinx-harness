@@ -64,7 +64,7 @@ Jinx Harness is a self-hosted, zero-dependency-at-runtime 24/7 Telegram AI Agent
 | **Bot Surface** | `src/bot/` | `dispatcher.js` (update routing), `commands.js` (user commands & callbacks), `admin.js` (Telegram admin control panel), `tasks.js` (reminder commands and controls), `scheduler.js` (task claims and delivery), `cron.js` (ticks and retention cleanup), `guest.js` (guest @-mention replies). |
 | **AI Engine** | `src/ai/` | `agent.js` (multi-turn tool loop, streaming drafts, crash checkpoints, live compaction & telemetry), `client.js` (OpenAI-compatible transport, LRU key pool, failover, vision probing), `subagent.js` (parallel delegated workers), `prompts.js` (system prompt composer), `concierge.js` (guided setup chat). |
 | **Context & Telemetry** | `src/lib/` | `model-context.js` (5-tier context window detector + multi-script BPE token estimator), `compact.js` (3-stage progressive compaction engine), `tokens.js` (local-timezone hourly analytics & Telegram Bot API 10.3 Rich HTML reports), `log.js` (secret-scrubbed structured logger). |
-| **Security** | `src/security/` | `jinx-sec.js` (fail-closed channel ownership ACL, live Telegram authority re-check, interactive permission cards, guest memory isolation), `jinx-identity.js` (prompt identity firewall). |
+| **Security** | `src/security/` | `jinx-sec.js` (fail-closed channel ownership ACL, live Telegram authority re-check, interactive permission cards, guest memory isolation), [private handoffs and correlated media replies](TELEGRAM-MEDIA.md). |
 | **Tools & Skills** | `src/tools/`, `src/skills/` | 60+ built-in tools (web search, crawling, QuickJS WASM sandbox, project workspace, scheduling, Telegram widgets, MCP dynamic bridge) + 32 engineered skill playbooks. |
 
 ---

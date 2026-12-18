@@ -218,7 +218,7 @@ function start({ port, root, setupKey }) {
       '',
       '# Identity',
       'JINX_BRAND_NAME=' + q(v.JINX_BRAND_NAME),
-      v.JINX_MAKER_NAME ? 'JINX_MAKER_NAME=' + q(v.JINX_MAKER_NAME) : '# JINX_MAKER_NAME=who made this assistant',
+      v.JINX_MAKER_NAME ? 'JINX_MAKER_NAME=' + q(v.JINX_MAKER_NAME) : '# JINX_MAKER_NAME=Telegram app maintainer',
       'TIMEZONE=' + q(v.TIMEZONE),
       'DEFAULT_LANG=' + q(v.DEFAULT_LANG),
       v.JINX_PERSONA ? 'JINX_PERSONA=' + q(v.JINX_PERSONA) : '# JINX_PERSONA=full custom system prompt (optional)',
@@ -374,10 +374,10 @@ footer{color:var(--mut);font-size:12px;margin-top:26px;text-align:center}
 
 <div class="card">
   <h2><span class="stepn">3</span><span id="t-s3">Identity</span></h2>
-  <div class="hint" id="t-s3h">How your agent introduces itself. Fully yours — no built-in branding.</div>
+  <div class="hint" id="t-s3h">Name and maintainer of your Telegram app.</div>
   <label id="l-brand">Agent name</label>
   <input id="brandName" value="Jinx Harness">
-  <label id="l-maker">Made by (optional)</label>
+  <label id="l-maker">App maintainer (optional)</label>
   <input id="makerName" placeholder="">
   <div class="row">
     <div><label id="l-tz">Timezone</label>
@@ -416,8 +416,8 @@ const L = {
     adminh:'Send any message to your new bot first, then press Detect. (Or get it from @userinfobot.)',
     detect:'Detect', s2:'AI provider', s2h:'Any OpenAI-compatible endpoint. Nothing is preconfigured — your keys stay on your server.',
     base:'Base URL', key:'API key', model:'Model', loadm:'Load', test:'Test connection',
-    s3:'Identity', s3h:'How your agent introduces itself. Fully yours — no built-in branding.',
-    brand:'Agent name', maker:'Made by (optional)', tz:'Timezone', lang:'Default language',
+    s3:'Identity', s3h:'Name and maintainer of your Telegram app.',
+    brand:'Agent name', maker:'App maintainer (optional)', tz:'Timezone', lang:'Default language',
     persona:'Custom persona (optional — leave empty for the built-in one)',
     s4:'Finish', s4h:'This writes portable/.env and restarts the agent. The setup link dies afterwards.',
     create:'Create & start', done:'Ready!', donehint:'Your agent is starting. The setup page is now locked forever.',
@@ -428,8 +428,8 @@ const L = {
     adminh:'اول یک پیام به رباتت بده، بعد دکمه «شناسایی» را بزن. (یا از @userinfobot بگیر.)',
     detect:'شناسایی', s2:'پرووایدر هوش مصنوعی', s2h:'هر endpoint سازگار با OpenAI. هیچ چیز از پیش تنظیم نشده — کلیدها فقط روی سرور خودت می‌ماند.',
     base:'آدرس Base URL', key:'کلید API', model:'مدل', loadm:'دریافت', test:'تست اتصال',
-    s3:'هویت', s3h:'ایجنت چطور خودش را معرفی کند. کاملاً اختیاریِ تو — هیچ برند از پیش تعیین‌شده‌ای وجود ندارد.',
-    brand:'نام ایجنت', maker:'ساختهٔ (اختیاری)', tz:'منطقهٔ زمانی', lang:'زبان پیش‌فرض',
+    s3:'هویت', s3h:'نام و نگهدارندهٔ بات تلگرام را تنظیم کن.',
+    brand:'نام ایجنت', maker:'نگهدارندهٔ برنامه (اختیاری)', tz:'منطقهٔ زمانی', lang:'زبان پیش‌فرض',
     persona:'پرسونای سفارشی (اختیاری — خالی بگذار تا پیش‌فرض استفاده شود)',
     s4:'پایان', s4h:'این مرحله فایل portable/.env را می‌نویسد و ایجنت را ری‌استارت می‌کند. لینک راه‌اندازی بعد از آن برای همیشه بسته می‌شود.',
     create:'ساخت و شروع', done:'آماده شد!', donehint:'ایجنت در حال بالا آمدن است. صفحهٔ راه‌اندازی از این پس برای همیشه قفل است.',

@@ -406,6 +406,13 @@ function classifyProviderError(err) {
     return m ? Number(m[1]) : 0;
   })();
 
+  if (err?.filtered || /\bcontent_filter(?:_error)?\b/i.test(msg)) {
+    return {
+      kind: "content_filter", status, retriable: false, resetHint: "",
+      userFa: "سرویس مدل برای این درخواست پاسخی نداد. اگر فکر می‌کنی اشتباهی شده، درخواستت را روشن‌تر بنویس.",
+      userEn: "The model provider declined this request. If that seems unexpected, please clarify what you need."
+    };
+  }
   if (
     status === 402 ||
     /insufficient_quota|free usage is used up|billing|out of credits|credit balance|quota exceeded|exceeded your current quota/i.test(msg)

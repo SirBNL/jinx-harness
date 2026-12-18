@@ -214,6 +214,7 @@ async function runAgent(env, req) {
   }
   const userPrefs = !resume && req.user?.id ? await getUserPrefs(env, req.user.id).catch(() => null) : null;
   const userStyleDirective = userPrefs ? stylePromptDirective(userPrefs) : "";
+  const guest = req.source === "guest";
   const social = isSocialTurn(env, req);
   const system = resume ? "" : buildSystemPrompt(env, {
     social,
@@ -227,11 +228,11 @@ async function runAgent(env, req) {
     settings: cfg,
     hasBrowser,
     userStyleDirective,
-    bindings: social ? [] : Array.from((await slotBindings(env)).values()),
+    bindings: social || guest ? [] : Array.from((await slotBindings(env)).values()),
     // v8.5 — show the model WHICH emoji carry premium versions, so it can
     // deliberately pick them (the fix for "can't use premium emoji right").
-    premiumAlts: !social && cfg.premium.custom_emoji ? Array.from((await premiumMap(env)).keys()).slice(0, 40) : [],
-    skillCatalog: social ? [] : await catalogLines(env).catch(() => []),
+    premiumAlts: !social && !guest && cfg.premium.custom_emoji ? Array.from((await premiumMap(env)).keys()).slice(0, 40) : [],
+    skillCatalog: social || guest ? [] : await catalogLines(env).catch(() => []),
     knowledgeDocs: social || req.source === "guest" ? [] : await buildAmbientArchiveSummary(env, { chatId: req.chat.id, userId: req.user?.id ?? null, limit: 8 }).catch(() => []),
     toolGroups: social ? [] : Object.entries(cfg.tools).filter(([, on]) => on).map(([name]) => name)
   });
@@ -250,9 +251,9 @@ async function runAgent(env, req) {
     }
   }
   const historyText = String(req.text || (Array.isArray(req.images) && req.images.length ? "[📷 " + req.images.length + " image(s) attached]" : ""));
-  const msgs = resume ? resume.msgs : [{ role: "system", content: system }, ...history];
+  const instructions = guest || social ? system : system + "\n\n" + JinxSec.systemNote();
+  const msgs = resume ? resume.msgs : [{ role: "system", content: instructions }, ...history];
   if (userTurn) msgs.push(userTurn);
-  if (!resume) msgs.push({ role: "system", content: JinxSec.systemNote() });
   if (msgs.length === 1) return { ok: false, iterations: 0, toolCalls: 0, error: "nothing to send" };
   if (!resume && (req.source === "private" || req.source === "group")) {
     await env.DB.prepare("INSERT INTO messages (chat_id, user_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)").bind(req.chat.id, req.user?.id ?? null, "user", historyText.slice(0, 8e3), now(), JSON.stringify({ source: req.source, message_id: req.replyToMessageId ?? null })).run();
@@ -405,7 +406,10 @@ async function runAgent(env, req) {
       { force: true }
     );
   }
-  const specs = social ? [] : enabledToolSpecs(cfg, hasBrowser);
+  // A guest chat ID can collide with an unrelated private conversation.
+  const guestTools = new Set(["web_search", "open_url", "read_urls", "search_images", "remember", "recall", "dm_send"]);
+  const specs = social ? [] : enabledToolSpecs(cfg, hasBrowser)
+    .filter(spec => !guest || guestTools.has(spec.function.name));
   ctx.allowedTools = new Set(specs.map((s) => s.function.name));
   const maxIter = Math.min(80, req.maxIterationsOverride ?? cfg.agent.max_iterations);
   let iterations = resume?.iterations ?? 0;
@@ -903,6 +907,10 @@ async function runAgent(env, req) {
               await showStatus(TOOL_SLOT[tc.function.name] || "status.work", `${statusText(tc.function.name, lang)} (${k + 1}/${m.tool_calls.length})`);
             }
             const outcome = await runOneTool(tc);
+            if (guest && ctx.state.privateReceipt) {
+              await answerGuestQuery(env, req.guestQueryId, { title: cfg.persona.name, ...ctx.state.privateReceipt });
+              return { ok: true, pending: true, iterations, toolCalls: ctx.toolCalls };
+            }
             loopGuard.record(tc.function.name, tc.function.arguments, outcome.ok);
             if (outcome.ok && tc.function.name === "project_create") createdProject = true;
             if (outcome.ok && (tc.function.name === "write_files" || tc.function.name === "edit_files" || tc.function.name === "create_file")) wroteWorkspaceFiles = true;
@@ -1188,10 +1196,9 @@ async function runAgent(env, req) {
     if (req.taskRun && !await req.taskRun.isCurrent()) {
       return { ok: true, stopped: true, iterations, toolCalls: ctx.toolCalls };
     }
-    if (stopped || await checkCancelled()) {
-      await clearCancellation(env, req.chat.id).catch(() => {
-      });
-      if (req.source !== "guest") {
+    if (stopped || (!guest && await checkCancelled())) {
+      if (!guest) {
+        await clearCancellation(env, req.chat.id).catch(() => {});
         try {
           const stopAlt = (await resolveSlot(env, "msg.stop")).alt;
           await sendMessage(env, req.chat.id, `${stopAlt} ${fa ? "\u0645\u062A\u0648\u0642\u0641 \u0634\u062F." : "Stopped."}`, { link_preview_options: { is_disabled: true } });
@@ -1209,7 +1216,13 @@ async function runAgent(env, req) {
     }
     if (!finalMsg) {
       const errMsg = lastError || "Model returned no content";
-      if (cfg.notify_admin.errors && !isAdminPrivateChat) void notifyAdmin(env, `\u26A0\uFE0F Agent error in chat ${req.chat.id}:\n<code>${escHtml(errMsg.slice(0, 300))}</code>`);
+      if (req.guestQueryId) {
+        const message = lastProviderErrInfo?.kind === "content_filter"
+          ? (fa ? lastProviderErrInfo.userFa : lastProviderErrInfo.userEn)
+          : (fa ? "پاسخ آماده نشد. کمی بعد دوباره امتحان کن." : "I couldn't finish the reply. Please try again later.");
+        await answerGuestQuery(env, req.guestQueryId, { title: cfg.persona.name, html: escHtml(message) }).catch(() => {});
+      }
+      if (lastProviderErrInfo?.kind !== "content_filter" && cfg.notify_admin.errors && !isAdminPrivateChat) void notifyAdmin(env, `\u26A0\uFE0F Agent error in chat ${req.chat.id}:\n<code>${escHtml(errMsg.slice(0, 300))}</code>`);
       if (req.source !== "guest") {
         try {
           const errAlt = (await resolveSlot(env, "msg.error")).alt;
@@ -1400,7 +1413,7 @@ async function runAgent(env, req) {
         }
       }
     }
-    if (!delivered) {
+    if (!guest && !delivered) {
       const trySend = async (mode) => {
         try {
           if (mode.startsWith("rich")) {
@@ -1435,7 +1448,7 @@ async function runAgent(env, req) {
         delivered = await trySend("html+prem") || await trySend("html") || await trySend("rich");
       }
     }
-    if (!delivered && finalText) {
+    if (!guest && !delivered && finalText) {
       try {
         const chunks = splitForTelegram(finalText, 3400);
         let sent = 0;
@@ -1481,14 +1494,14 @@ async function runAgent(env, req) {
     if (!delivered) {
       const errDetail = lastError || "unknown delivery failure";
       void logEvent(env, { type: "deliver_error", actor: req.user?.id, detail: { chat: req.chat.id, error: errDetail } });
-      if (cfg.notify_admin.errors && !isAdminPrivateChat) {
+      if (!guest && cfg.notify_admin.errors && !isAdminPrivateChat) {
         void notifyAdmin(env, `\u26A0\uFE0F Reply in chat ${req.chat.id} could not be delivered by ANY method (${escHtml(errDetail.slice(0, 160))}).`);
       }
     }
     if (req.source === "private" || req.source === "group" || (isBgJob && delivered)) {
       await env.DB.prepare("INSERT INTO messages (chat_id, user_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)").bind(req.chat.id, null, "assistant", finalText.slice(0, 12e3), now(), JSON.stringify({ source: req.source, tools: ctx.toolCalls, via: deliveredHow })).run();
     }
-    if (req.taskRun && !delivered) {
+    if ((guest || req.taskRun) && !delivered) {
       return { ok: false, deliveryFailed: true, iterations, toolCalls: ctx.toolCalls };
     }
     void logEvent(env, {

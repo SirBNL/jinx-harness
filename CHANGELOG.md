@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Remove hidden model attribution instructions and rewrites of user messages, tool data and provider responses. Return localized feedback for provider content filters without retrying, rotating keys, forwarding the request to another provider or alerting the admin with the raw response.
+- Separate guest queues and tool access from private chats. Keep guest replies on `answerGuestQuery`, enforce guest memory expiry and deduplicate facts.
+- Add requester-bound, expiring private confirmations and a Start link for unreachable DMs. Protect approvals and media results against duplicate delivery.
+- Route Persian and English [media requests](docs/TELEGRAM-MEDIA.md) to a configured Telegram bot after confirmation. Migration `0009_telegram_delivery.sql` adds two SQLite tables. Back up the installation and restart with the updated portable bundle.
+
 ## v2.6.0 — Telegram scheduling and background delivery
 
 - Schedule one-off, daily and weekly reminders directly with `/remind` in Persian or English. `/tasks` displays local time and offers paginated controls to postpone or cancel a task.

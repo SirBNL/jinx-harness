@@ -9,6 +9,7 @@ import tokens_analytics_default from "../../migrations/0005_tokens_analytics.sql
 import autonomous_247_default from "../../migrations/0006_autonomous_247.sql";
 import skills_coding_v25_default from "../../migrations/0007_skills_and_coding_v25.sql";
 import task_claims_default from "../../migrations/0008_task_claims.sql";
+import telegram_delivery from "../../migrations/0009_telegram_delivery.sql";
 import { applyMigrations, config, defaultDbPath, exitFail, installBackups, installCrashGuard, installFileLogger, installMaxLife, installSingleInstance, makeD1, makeDurable, onShutdown, openDatabase, readAssetBytes, startIngestion } from "../../portable/runtime.mjs";
 import { cronTick } from "../bot/cron.js";
 import { RUNTIME_VERSION, buildRuntimeEnv, intEnv, validateBootConfig } from "../core/config.js";
@@ -17,7 +18,7 @@ import { JinxChat } from "../do/chats.js";
 import { JinxEngine } from "../do/engine.js";
 import { getAutonomousOverview, ingestWebhook, verifyHeartbeatToken } from "../lib/autonomous.js";
 import { kickEngine } from "../lib/kick.js";
-import { chatIdOf, serialize } from "../lib/serialize.js";
+import { queueKey, serialize } from "../lib/serialize.js";
 import { JinxSec } from "../security/jinx-sec.js";
 import { setQuickJsLoader } from "../tools/quickjs.js";
 import quickjs_default from "../tools/quickjs.wasm";
@@ -31,7 +32,8 @@ var MIGRATIONS = [
   ["0005_tokens_analytics.sql", tokens_analytics_default],
   ["0006_autonomous_247.sql", autonomous_247_default],
   ["0007_skills_and_coding_v25.sql", skills_coding_v25_default],
-  ["0008_task_claims.sql", task_claims_default]
+  ["0008_task_claims.sql", task_claims_default],
+  ["0009_telegram_delivery.sql", telegram_delivery]
 ];
 async function main() {
   const cfg = config();
@@ -76,7 +78,7 @@ async function main() {
     if (u.callback_query && /^x:(appr|mode|dm):/.test(String(u.callback_query.data || ""))) {
       return serialize(env, u);
     }
-    const key = `c${chatIdOf(u)}`;
+    const key = queueKey(u);
     const ns = env.CHAT_WORKER;
     return ns.get(ns.idFromName(key)).fetch("https://chat.internal/update", {
       method: "POST",

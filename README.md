@@ -25,6 +25,21 @@
 
 **Jinx Harness** is a self-hosted 24/7 autonomous Telegram AI agent runtime compiled into a single portable Node.js bundle (`dist/portable.cjs`). It pairs any OpenAI-compatible, Anthropic, Gemini, OpenRouter, or local model with **32 engineered skill playbooks**, an **official GitHub skill installer**, an **IDE-grade coding workspace** inside QuickJS WebAssembly, **zero-token watchers & webhooks**, **remote MCP servers with OAuth 2.0**, **adaptive context compaction**, and **per-user hourly token telemetry** — built to run smoothly on $3 cPanel shared hosting without Docker, Redis, Postgres, or `npm install`.
 
+## Telegram media requests and private delivery
+
+Enable **Bot-to-Bot Communication** for **both** bots in [BotFather](https://t.me/BotFather). Enable Guest Mode on Jinx for mentions. `@JinxAgent` defaults to `@forjinxfbot`. Other installations opt in with `JINX_MEDIA_BOT=forjinxfbot` in `portable/.env`. Set `JINX_MEDIA_BOT=off` to disable. Restart after changes.
+
+| Send privately or after a guest mention | Expected direct reply from the helper |
+|---|---|
+| `/reel https://www.instagram.com/reel/SHORTCODE/` | Video |
+| `/identify https://www.instagram.com/reel/SHORTCODE/` | Artist and title |
+| `/track Placebo - Try Better Next Time` | Audio |
+| `/lyrics Placebo - Try Better Next Time` | Text |
+
+Jinx also recognizes requests like “send me the song Placebo - Try Better Next Time” and “what song is this?” with a Reel link. It shows the exact outgoing query in private. Confirm within ten minutes. If Telegram blocks the initial DM, open the guest reply's **Continue in private** link and press **Start**. Only the original requester can resume and approve.
+
+The helper must accept bot messages and **reply to the request**. Telegram's Bot API cannot click another bot's track or Lyrics buttons. For a menu, Jinx offers a copy button and a link to finish there. See the [helper protocol, setup and smoke test](docs/TELEGRAM-MEDIA.md) before relying on automatic delivery.
+
 ## Reminders without model calls
 
 Jinx Harness accepts Persian and English schedules directly in Telegram. Send one of these commands in the chat where you want the reminder.
