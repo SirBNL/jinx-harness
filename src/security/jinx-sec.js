@@ -1,6 +1,7 @@
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/security/jinx-sec.js
 
 import crypto from "node:crypto";
+import { queuePrivate } from "../bot/handoff.js";
 import { userAuthorityOver } from "../lib/channels.js";
 import { logEvent } from "../lib/log.js";
 import { safeFetch } from "../lib/safefetch.js";
@@ -545,6 +546,7 @@ draw();
       if (!mode) mode = String(env.JINX_DEFAULT_MODE || "smart");
       if (!MODES.includes(mode)) mode = "smart";
       if (!classify(name, args || {}, ctx, mode)) return null;
+      if (ctx.source === "guest") return { ok: false, error: "This action needs approval in a private chat." };
       return await requestApproval(ctx, name, args || {});
     } catch (e) {
       // fail CLOSED: on internal gate errors, block side-effecting tools, allow reads
@@ -1347,8 +1349,8 @@ draw();
     const env = ctx.env;
     const norm2 = (s) => s.toLowerCase().replace(/[\s‌]+/g, " ").replace(/[.,;:!?»«،؛؟]+$/g, "");
     const dupe = await env.DB.prepare(
-      "SELECT id FROM memories WHERE chat_id = ? AND scope = 'guest' ORDER BY ts DESC LIMIT 15"
-    ).bind(userId).all().catch(() => ({ results: [] }));
+      "SELECT id, content FROM memories WHERE chat_id = ? AND scope = 'guest' AND ts >= ? ORDER BY ts DESC LIMIT 15"
+    ).bind(userId, now() - GUEST_MEM_TTL_SEC).all().catch(() => ({ results: [] }));
     const target = (dupe.results || []).find((m) => norm2(String(m.content || "")) === norm2(content));
     if (target) {
       await env.DB.prepare("UPDATE memories SET ts = ?, kind = ? WHERE id = ?").bind(now(), kind, target.id).run();
@@ -1536,6 +1538,25 @@ draw();
     return results;
   }
 
+  async function deliverGuestDM(env, userId, payload) {
+    // Guest text is untrusted. Avoid HTML parse failures and hidden links.
+    if (!payload.widget) {
+      if (payload.photo_url || payload.document_url) {
+        const field = payload.photo_url ? "photo" : "document";
+        await tg(env, field === "photo" ? "sendPhoto" : "sendDocument", {
+          chat_id: userId, [field]: payload.photo_url || payload.document_url,
+          caption: payload.text.length <= 1024 ? payload.text : undefined
+        });
+        if (payload.text.length <= 1024) return true;
+      }
+      await tg(env, "sendMessage", { chat_id: userId, text: payload.text, link_preview_options: { is_disabled: true } });
+      return true;
+    }
+    const name = await dmUserName(env, userId);
+    const [result] = await dmDeliver(env, { payload: JSON.stringify(payload) }, [userId], name);
+    return result.ok;
+  }
+
   async function dmOnCallback(env, cb) {
     const parts = String(cb.data || "").split(":"); // x:dm:<rowId>:me|all|no
     const from = cb.from;
@@ -1551,7 +1572,8 @@ draw();
     if (row.status !== "pending") { try { await answerCallback(env, cb.id, "قبلاً تصمیم گرفته شده."); } catch {} return null; }
     const targets = JSON.parse(row.targets || "[]");
     if (choice === "no") {
-      await env.DB.prepare("UPDATE sec_dm_queue SET status = 'denied', decided_at = ? WHERE id = ? AND status = 'pending'").bind(ts(), rowId).run();
+      const denied = await env.DB.prepare("UPDATE sec_dm_queue SET status = 'denied', decided_at = ? WHERE id = ? AND status = 'pending'").bind(ts(), rowId).run();
+      if (!denied.meta.changes) return null;
       if (row.card_msg) {
         if (row.card_widget) {
           try { await editMessageWidgetData(env, { chat_id: row.card_chat, message_id: row.card_msg, chat_data: dmState("no", dmPayloadSummary(JSON.parse(row.payload || "{}")), 0) }); } catch {}
@@ -1563,12 +1585,15 @@ draw();
       try { void logEvent(env, { type: "sec_dm", actor: from.id, detail: { id: rowId, decision: "denied" } }); } catch {}
       return "denied";
     }
-    let ids = targets.map((t) => t.id);
+    const claim = await env.DB.prepare("UPDATE sec_dm_queue SET status = 'sending' WHERE id = ? AND status = 'pending'")
+      .bind(rowId).run();
+    if (!claim.meta.changes) return null;
+    let ids = targets.filter(t => t.known).map(t => t.id);
     if (choice === "me") ids = [Number(row.user_id)];
     const requesterName = await dmUserName(env, Number(row.user_id));
     const results = await dmDeliver(env, row, ids, requesterName);
     const okCount = results.filter((r) => r.ok).length;
-    await env.DB.prepare("UPDATE sec_dm_queue SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'")
+    await env.DB.prepare("UPDATE sec_dm_queue SET status = ?, decided_at = ? WHERE id = ? AND status = 'sending'")
       .bind(okCount ? (choice === "me" ? "sent_me" : "sent_all") : "failed", ts(), rowId).run();
     if (row.card_msg) {
       if (row.card_widget) {
@@ -1587,10 +1612,9 @@ draw();
   async function dmRateHit(env, requesterId) {
     const bucket = Math.floor(ts() / 3600);
     const key = `dm:${requesterId}:${bucket}`;
-    const cur = await env.DB.prepare("SELECT value FROM counters WHERE key = ?").bind(key).first().catch(() => null);
-    if ((cur?.value ?? 0) >= DM_RATE_PER_HOUR) return false;
-    await env.DB.prepare("INSERT INTO counters (key, value, window) VALUES (?, 1, ?) ON CONFLICT(key) DO UPDATE SET value = value + 1").bind(key, ts()).run().catch(() => {});
-    return true;
+    const hit = await env.DB.prepare(`INSERT INTO counters (key,value,window) VALUES (?,1,?)
+      ON CONFLICT(key) DO UPDATE SET value=value+1 WHERE value<?`).bind(key, ts(), DM_RATE_PER_HOUR).run();
+    return !!hit.meta.changes;
   }
 
   const dmTools = [
@@ -1627,7 +1651,14 @@ draw();
 
         let ids = Array.isArray(args.user_ids) ? [...new Set(args.user_ids.map(Number).filter((x) => Number.isInteger(x) && x > 0))] : [];
         ids = ids.slice(0, 5);
-        if (ctx.source === "guest") ids = [requester];
+        if (ctx.source === "guest") {
+          if (ctx.state.privateReceipt) return { pending: true };
+          if (!await dmRateHit(env, requester)) return { error: "DM rate limit reached (8/hour)." };
+          ctx.state.privateReceipt = await queuePrivate(env, requester, {
+            lang: ctx.lang, dm: payload, summary: dmPayloadSummary(payload)
+          }, true);
+          return { pending: true };
+        }
         if (!ids.length) ids = [requester];
 
         if (ctx.chat && ctx.chat.type === "private" && ids.length === 1 && ids[0] === requester && !payload.widget) {
@@ -1654,15 +1685,13 @@ draw();
           "INSERT INTO sec_dm_queue (id, user_id, chat_id, targets, payload, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)"
         ).bind(rowId, requester, ctx.chat ? ctx.chat.id : 0, JSON.stringify(targets), JSON.stringify(payload), ts()).run();
 
-        // consent card: current chat for private/group; the requester's own PM for guest mentions
-        let cardChat = ctx.chat ? ctx.chat.id : 0;
-        if (ctx.source === "guest") cardChat = requester;
+        const cardChat = ctx.chat ? ctx.chat.id : 0;
         const detail = dmPayloadSummary(payload);
         const requesterIncluded = targets.some((t) => t.id === requester);
         let cardMsg = null, cardWidget = 0;
         try {
           let msg = null;
-          if (cardChat === requester && (ctx.source === "guest" || (ctx.chat && ctx.chat.type === "private"))) {
+          if (cardChat === requester && ctx.chat?.type === "private") {
             try {
               msg = await tg(env, "sendWidget", {
                 chat_id: cardChat,
@@ -1728,7 +1757,7 @@ draw();
     chatLabel, listMyChats, userMode,
     /* v3 */
     applyMigrationsV3, virtualPage: secVirtualPage, browseFetch: secBrowseFetch,
-    guestMemorySave, guestMemoriesFor, dmTools, dmOnCallback, requestApproval
+    guestMemorySave, guestMemoriesFor, deliverGuestDM, dmTools, dmOnCallback, requestApproval
   };
 })();
 

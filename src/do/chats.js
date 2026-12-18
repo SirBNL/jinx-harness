@@ -56,7 +56,7 @@ var JinxChat = class {
       return;
     }
     const stopText = (update.message?.text || "").trim().toLowerCase();
-    if (update.message && !update.message.via_bot && (stopText === "/stop" || stopText.startsWith("/stop@") || stopText === "/cancel" || stopText.startsWith("/cancel@") || stopText === "\u0628\u0627\u06CC\u0633\u062A")) {
+    if (update.message && !update.message.from?.is_bot && !update.message.via_bot && (stopText === "/stop" || stopText.startsWith("/stop@") || stopText === "/cancel" || stopText.startsWith("/cancel@") || stopText === "\u0628\u0627\u06CC\u0633\u062A")) {
       const { setCancellation: setCancellation2 } = await import("../lib/settings.js");
       await setCancellation2(this.env, update.message.chat.id, 120).catch(() => {
       });

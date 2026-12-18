@@ -1,5 +1,7 @@
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/bot/dispatcher.js
 
+import { confirmPrivate, resumePrivate, tryMedia } from "./handoff.js";
+import { handleMediaReply } from "./media.js";
 import { evaluateAccess } from "../core/access.js";
 import { __JINX_V9__ } from "../core/cortex-v9.js";
 import { getUserPrefs, resolveUserLang } from "../core/prefs.js";
@@ -33,6 +35,9 @@ async function handleUpdate(env, update, resume) {
       await setCancellation(env, chatId, 180);
       void logEvent(env, { type: "generation_stopped", detail: { chat: chatId, draft_id: update.stopped_message_generation.draft_id } });
       return;
+    }
+    if (update.callback_query?.data?.startsWith("handoff:")) {
+      return await confirmPrivate(env, update.callback_query, JinxSec.deliverGuestDM);
     }
     if (update.callback_query) {
       const { handleAdminCallback: handleAdminCallback2 } = await import("./admin.js");
@@ -69,6 +74,7 @@ async function handleUpdate(env, update, resume) {
       await handleGuest2(env, update.guest_message);
       return;
     }
+    if (update.edited_message?.from?.is_bot) return await handleMediaReply(env, update.edited_message);
     const msg = update.message;
     if (!msg) return;
     return await onMessage(env, msg);
@@ -213,7 +219,8 @@ function wqq(v) {
 }
 async function onMessage(env, msg) {
   const from = msg.from;
-  if (!from || from.is_bot) return;
+  if (!from) return;
+  if (from.is_bot) return handleMediaReply(env, msg);
   const snap = await getSnapshot(env);
   const cfg = snap.config;
   const admin = await isAdmin(env, from.id);
@@ -250,6 +257,15 @@ async function onMessage(env, msg) {
   }
   const text = (msg.text || "").trim();
   const caption = (msg.caption || "").trim();
+  if (msg.chat.type === "private" && msg.chat.id === from.id) {
+    const start = text.match(/^\/start(?:@\w+)?\s+dm_([a-f0-9]{32})$/i);
+    if (start) return resumePrivate(env, msg, start[1], lang);
+    if (/^\/(?:reel|track|lyrics|identify)(?:@\w+)?(?:\s|$)/i.test(text)) {
+      const gate = await evaluateAccess(env, { user: from, chat: msg.chat, lang, cfg, admin, checkQuota: true, checkTokenBudget: true });
+      if (!gate.allowed) return gate.replyText && say2(env, from.id, gate.replyText);
+      if (await tryMedia(env, msg, lang, cfg, admin)) return;
+    }
+  }
   if (text.startsWith("/")) {
     const { handleCommand: handleCommand2 } = await import("./commands.js");
     await handleCommand2(env, msg, text, admin);
@@ -304,6 +320,7 @@ async function onMessage(env, msg) {
     }
     return;
   }
+  if (msg.chat.type === "private" && msg.chat.id === from.id && await tryMedia(env, msg, lang, cfg, admin)) return;
   const { clearCancellation: clearCancellation2 } = await import("../lib/settings.js");
   await clearCancellation2(env, msg.chat.id).catch(() => {
   });

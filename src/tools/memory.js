@@ -80,14 +80,14 @@ var memoryTools = [
         const like = `%${q.replace(/[%_]/g, " ")}%`;
         const rows2 = await ctx.env.DB.prepare(
           `SELECT kind, content, ts, scope FROM memories
-     WHERE (chat_id = ? AND scope = 'guest')
+     WHERE (chat_id = ? AND scope = 'guest' AND ts >= ?)
      AND content LIKE ?
      ORDER BY ts DESC LIMIT ?`
-        ).bind(ctx.user?.id ?? 0, like, limit).all();
+        ).bind(ctx.user?.id ?? 0, now() - 7 * 86400, like, limit).all();
         const items = (rows2.results || []).map((r) => ({
           kind: r.kind,
           content: r.content,
-          scope: r.scope === "user" ? "user (cross-chat)" : "chat",
+          scope: "guest",
           age: r.ts ? `${Math.max(1, Math.round((now() - r.ts) / 86400))}d ago` : "?"
         }));
         return items.length ? { matches: items } : { matches: [], note: "No memories matched this keyword." };

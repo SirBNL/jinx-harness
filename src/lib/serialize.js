@@ -3,8 +3,13 @@
 function chatIdOf(update) {
   return update.message?.chat?.id ?? update.edited_message?.chat?.id ?? update.callback_query?.message?.chat?.id ?? update.guest_message?.chat?.id ?? update.my_chat_member?.chat?.id ?? update.stopped_message_generation?.chat?.id ?? 0;
 }
+function queueKey(update) {
+  // Guest chats can share IDs with unrelated private chats. A long private
+  // generation must not delay the guest's single reply.
+  return update.guest_message ? `guest:${update.guest_message.from?.id}` : `c${chatIdOf(update)}`;
+}
 function serialize(env, update, resume) {
-  const key = `c${chatIdOf(update)}`;
+  const key = queueKey(update);
   const prev = inflight.get(key);
   const run = (async () => {
     const _cbData = update && update.callback_query ? String(update.callback_query.data || "") : "";
@@ -31,5 +36,6 @@ var CHAIN_WAIT_MS = 14 * 60 * 1e3;
 
 export {
   chatIdOf,
+  queueKey,
   serialize
 };

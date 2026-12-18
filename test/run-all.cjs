@@ -138,6 +138,9 @@ const schedulerOk = run('scheduler', ['--test', 'test/unit-scheduler.mjs']);
 console.log('\n── scheduler ──────────────────────────────────────');
 console.log(sections.at(-1).out.split('\n').filter(line => !line.includes('[portable] migration')).join('\n'));
 
+const deliveryOk = run("telegram-delivery", ["--test", "test/telegram-delivery.mjs"]);
+console.log(sections.at(-1).out.split("\n").filter(line => !line.includes("[portable] migration")).join("\n"));
+
 // 4. E2E
 console.log('\n── end-to-end (Telegram → agent → MCP → answer → OAuth connect) ' + '─'.repeat(4));
 const e2eOk = run('e2e', ['test/e2e.cjs'], { timeoutMs: 360_000 });
@@ -154,6 +157,7 @@ for (const line of (sections[sections.length - 1].out || '').split('\n')) {
 
 // report
 console.log('\n' + '═'.repeat(56));
+console.log('  telegram delivery … ' + (deliveryOk ? '✓' : '✗'));
 console.log('  scheduler … ' + (schedulerOk ? '✓' : '✗'));
 console.log('  shared … ' + (sharedOk ? '✓' : '✗'));
 console.log('  static … ' + (sections[0].ok ? '✓' : '✗'));

@@ -21,6 +21,9 @@ const PORTABLE_DEFAULTS = Object.freeze({
 
 const PASSTHROUGH_KEYS = Object.freeze([
   "BOT_TOKEN",
+  "JINX_MEDIA_BOT",
+  "JINX_MEDIA_BOT_ID",
+  "JINX_MEDIA_PROTOCOL",
   "JINX_TOOL_ROUTING",
   "JINX_API_KEY",
   "ADMIN_ID",

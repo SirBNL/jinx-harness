@@ -176,6 +176,7 @@ async function answerGuestQuery(env, guestQueryId, answer) {
       type: "article",
       id: uid().replace(/-/g, "").slice(0, 64),
       title: answer.title,
+      ...(answer.replyMarkup ? { reply_markup: answer.replyMarkup } : {}),
       description: answer.description,
       input_message_content: rich ? { rich_message: { markdown: answer.markdown, ...answer.isRtl ? { is_rtl: true } : {} } } : { message_text: answer.html ?? "", parse_mode: "HTML" }
     }

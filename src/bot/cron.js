@@ -1,5 +1,6 @@
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/bot/cron.js
 
+import { expireDeliveries } from "./media.js";
 import { runAgent } from "../ai/agent.js";
 import { __JINX_V9__ } from "../core/cortex-v9.js";
 import { autonomousTick } from "../lib/autonomous.js";
@@ -14,6 +15,7 @@ async function cronTick(env, opts = {}) {
   const cfg = await getConfig(env);
   let autonomousStats = null;
   try { await __JINX_V9__.cronMaintenance(env, cfg); } catch {}
+  await expireDeliveries(env).catch(() => logEvent(env, { type: "delivery_cleanup_error" }));
   await runDueTasks(env, cfg, runAgent);
   if (cfg.autonomous.enabled) {
     const interval = Math.max(5, cfg.autonomous.interval_min);

@@ -1,7 +1,7 @@
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/ai/client.js
 
 import { tg } from "../lib/tg.js";
-import { JinxIdentity } from "../security/jinx-identity.js";
+
 
 function stripThink(raw) {
   let s = raw ?? "";
@@ -42,7 +42,7 @@ function fallbackProvider(env) {
   return { baseUrl: String(url).replace(/\/+$/, ""), apiKey: String(key), model: String(model) };
 }
 function failoverable(e) {
-  if (e instanceof ProviderError) return !(e.status === 400 && /tool (call|message)/i.test(String(e.body || "")));
+  if (e instanceof ProviderError) return !e.filtered && !(e.status === 400 && /tool (call|message)/i.test(String(e.body || "")));
   if (e instanceof StreamFailure) return e.kind === "network" || e.kind === "idle";
   return false;
 }
@@ -57,9 +57,6 @@ function timeouts(env) {
     hardMs: intVar(env.JINX_TOTAL_HARD_MS, 9e5)
   };
 }
-var jinxInjectIdentity = JinxIdentity.injectIdentityAnchor;
-var JinxIdentityFirewall = JinxIdentity.IdentityFirewall;
-var jinxScrubIdentity = JinxIdentity.scrubIdentity;
 function jinxAliasOf(env) {
   const a = env && env.JINX_ALIAS;
   return typeof a === "string" && a.trim() ? a.trim() : (env && env.JINX_MODEL || "AI");
@@ -267,13 +264,13 @@ var repairToolHistory = function (list) {
 function buildBody(env, req, model) {
   const body = {
     model,
-    messages: jinxInjectIdentity(repairToolHistory(req.messages.map((m) => {
+    messages: repairToolHistory(req.messages.map((m) => {
       const out = { role: m.role, content: m.content };
       if (m.tool_calls) out.tool_calls = m.tool_calls;
       if (m.tool_call_id) out.tool_call_id = m.tool_call_id;
       if (m.name) out.name = m.name;
       return out;
-    })), jinxAliasOf(env))
+    }))
   };
   if (req.tools?.length) body.tools = req.tools;
   if (req.stream) { body.stream = true; body.stream_options = { include_usage: true }; }
@@ -382,8 +379,6 @@ async function streamOnce(env, body, req, p) {
   let buf = "";
   const acc = { content: "", cleanContent: "", cleanLen: 0, thinkLen: 0, reasoning: null, toolCalls: [], usage: void 0, finish: void 0 };
   const reasoning = new ReasoningSink();
-  const jfwContent = new JinxIdentityFirewall();
-  const jfwReasoning = new JinxIdentityFirewall();
   const toolPieces = /* @__PURE__ */ new Map();
   let toolCallStarted = false;
   let lastToolIdx = -1;
@@ -402,22 +397,18 @@ async function streamOnce(env, body, req, p) {
   };
   const handleChunk = (json) => {
     if (json && typeof json === "object" && json.error) {
-      const m = json.error?.message || JSON.stringify(json.error).slice(0, 200);
-      throw new ProviderError(500, String(m));
+      throw new ProviderError(500, JSON.stringify(json.error));
     }
     const choice = json?.choices?.[0];
+    if (choice?.finish_reason === "content_filter") throw new ProviderError(400, "content_filter");
     const delta = choice?.delta;
     if (delta) {
       if (typeof delta.content === "string" && delta.content) {
-        const jrel = jfwContent.push(delta.content);
-        if (jrel) {
-          acc.content += jrel;
-          refreshClean();
-        }
+        acc.content += delta.content;
+        refreshClean();
       }
       if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
-        const jrelr = jfwReasoning.push(delta.reasoning_content);
-        if (jrelr) reasoning.push([{ type: "text", data: jrelr, index: RCONTENT_IDX }]);
+        reasoning.push([{ type: "text", data: delta.reasoning_content, index: RCONTENT_IDX }]);
       }
       if (typeof delta.reasoning === "string" && delta.reasoning) {
         reasoning.push([{ type: "text", data: delta.reasoning, index: RSTRING_IDX }]);
@@ -501,15 +492,6 @@ async function streamOnce(env, body, req, p) {
     const why = e instanceof Error ? e.message : String(e);
     throw fail("network", `Stream died mid-generation: ${why}`, partial);
   }
-  {
-    const jtail = jfwContent.flush();
-    if (jtail) {
-      acc.content += jtail;
-      refreshClean();
-    }
-    const jtailr = jfwReasoning.flush();
-    if (jtailr) reasoning.push([{ type: "text", data: jtailr, index: RCONTENT_IDX }]);
-  }
   done();
   acc.reasoning = reasoning.toArray();
   acc.toolCalls = assembleToolCalls(toolPieces);
@@ -539,11 +521,10 @@ async function once(env, body, req, p) {
   } catch {
     throw new ProviderError(res.status, "invalid JSON");
   }
-  if (json?.error) throw new ProviderError(500, json.error?.message || JSON.stringify(json.error).slice(0, 200));
+  if (json?.error) throw new ProviderError(500, JSON.stringify(json.error));
+  if (json?.choices?.[0]?.finish_reason === "content_filter") throw new ProviderError(400, "content_filter");
   const msg = json?.choices?.[0]?.message;
   if (!msg) throw new ProviderError(res.status, "no message in response");
-  if (msg && typeof msg.content === "string") msg.content = jinxScrubIdentity(msg.content);
-  if (msg && typeof msg.reasoning_content === "string") msg.reasoning_content = jinxScrubIdentity(msg.reasoning_content);
   const split = stripThink(msg.content ?? "");
   const extraReasoning = [];
   if (split.thinking) extraReasoning.push({ type: "thinking", data: split.thinking, index: THINK_IDX });
@@ -605,6 +586,7 @@ async function chat(env, req, model) {
       const fbOut = req.stream ? await streamOnce(env, fbBody, req, fb) : await once(env, fbBody, req, fb);
       return { ...fbOut, model: fb.model };
     } catch (e2) {
+      if (e2.filtered) throw e2;
       if (e instanceof StreamFailure && e2 instanceof StreamFailure) {
         throw e2.partial.length > e.partial.length ? e2 : e;
       }
@@ -616,7 +598,10 @@ var ProviderError = class extends Error {
   status;
   body;
   constructor(status, body) {
+    const filtered = /\bcontent_filter(?:_error)?\b/i.test(body);
+    if (filtered) body = "content_filter";
     super(`AI provider error ${status}: ${body.slice(0, 300)}`);
+    this.filtered = filtered;
     this.status = status;
     this.body = body;
   }

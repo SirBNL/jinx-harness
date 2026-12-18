@@ -4,13 +4,14 @@ import { getChat, getChatMember, getMe } from "./tg.js";
 import { JinxSec } from "../security/jinx-sec.js";
 
 async function botIdentity(env) {
-  if (identCache && Date.now() - identCache.at < 6e4 && identCache.ident) return identCache.ident;
+  const tokenId = Number(String(env.BOT_TOKEN || "").split(":")[0]);
+  if (identCache && (!tokenId || identCache.ident.id === tokenId) && Date.now() - identCache.at < 6e4 && identCache.ident) return identCache.ident;
   let ident = null;
   try {
     const r = await env.DB.prepare("SELECT value FROM settings WHERE key = 'bot_username'").first();
     if (r?.value) {
       const v = JSON.parse(r.value);
-      if (v?.id) ident = { id: Number(v.id), username: String(v.username || "") };
+      if (v?.id && (!tokenId || Number(v.id) === tokenId)) ident = { id: Number(v.id), username: String(v.username || "") };
     }
   } catch {
   }
