@@ -25,6 +25,12 @@
 
 **Jinx Harness** is a self-hosted 24/7 autonomous Telegram AI agent runtime compiled into a single portable Node.js bundle (`dist/portable.cjs`). It pairs any OpenAI-compatible, Anthropic, Gemini, OpenRouter, or local model with **32 engineered skill playbooks**, an **official GitHub skill installer**, an **IDE-grade coding workspace** inside QuickJS WebAssembly, **zero-token watchers & webhooks**, **remote MCP servers with OAuth 2.0**, **adaptive context compaction**, and **per-user hourly token telemetry** — built to run smoothly on $3 cPanel shared hosting without Docker, Redis, Postgres, or `npm install`.
 
+## Long-running projects on shared hosting
+
+In a private Coder chat, send `/run Build a CommonJS library with tests`. Confirm a cumulative token ceiling and check the rolling daily limit. The orchestrator delegates bounded tasks to builder, test and analysis agents. A separate read-only reviewer inspects files or the actual diff. Each step persists in SQLite. Use `/run` to pause, steer, resume, inspect milestones or cancel. `/stop` pauses the current project.
+
+One background model call runs at a time across the project queue. The maximum project budget of 80 million tokens spans many requests. The default 150,000 rolling daily allowance is shared across background work. Usage can be estimated. Configure provider spending limits separately. Set `JINX_PROJECT_TOKEN_CAP`, `JINX_PROJECT_SLICE_MS` and optionally `JINX_BG_DAILY_TOKEN_CAP` in `portable/.env`. Hosts that suspend Node need a permitted periodic wake-up such as the admin `/heartbeat` cron. Back up before migration 0011. [راهنمای فارسی اجرای پروژه](docs/PROJECT-RUNS-FA.md)
+
 ## Work and Coder in private chats
 
 Open `/work` for documents, research and follow-up. Start a persistent project with `/coder shop`, import a UTF-8 file or ZIP with `/import`, then use `/plan` to review it with writes and execution disabled. **Implement this plan** starts a build against the reviewed files. Use `/build` to enable editing without starting a turn. Inspect files, run `/test`, review `/diff`, restore a snapshot or download `/zip` from the inline controls.

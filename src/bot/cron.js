@@ -12,6 +12,7 @@ import { now } from "../lib/util.js";
 async function cronTick(env, opts = {}) {
   const t0 = now();
   const tickStart = Date.now();
+  env.wakeProjects?.();
   const cfg = await getConfig(env);
   let autonomousStats = null;
   try { await __JINX_V9__.cronMaintenance(env, cfg); } catch {}

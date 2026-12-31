@@ -6,7 +6,7 @@ import { detectModelContext, estimateCostUsd, estimateMessageTokens } from "./mo
 import { escHtml, now } from "./util.js";
 
 // Use the same partition on both sides of the 24-hour budget checks.
-export const BACKGROUND_SOURCES = ["job", "autonomous", "watcher", "webhook", "mission", "digest"];
+export const BACKGROUND_SOURCES = ["job", "autonomous", "watcher", "webhook", "mission", "digest", "project"];
 export async function tokensUsedToday(env, userId, background) {
   const filter = background ? "IN" : "NOT IN";
   const row = await env.DB.prepare(

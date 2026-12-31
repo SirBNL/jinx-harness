@@ -25,6 +25,7 @@ export function turnButtons(thread, fa, state) {
       b(fa ? "🧪 تست" : "🧪 Test", "test"),
       b("↓ ZIP", "zip")
     ]);
+    rows.push([b(fa ? "🚀 اجرای بلندمدت" : "🚀 Project runs", "job")]);
     if (state.baseSnapshot && state.changed)
       rows.push([
         b(fa ? "± تغییرات این نوبت" : "± Turn diff", "diff:" + state.baseSnapshot),

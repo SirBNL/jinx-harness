@@ -1,3 +1,4 @@
+import { activeRun, pauseProject } from "../lib/project-runs.js";
 import {
   currentThread,
   createSpace,
@@ -23,11 +24,13 @@ import { hitToolBudget } from "../lib/users.js";
 import { MAX_UPLOAD, importSources } from "../lib/project-import.js";
 import { __JINX_V9__ } from "../core/cortex-v9.js";
 import { button } from "./studio-buttons.js";
+import { projectInput, projectPanel } from "./project-panel.js";
 import { projectContext, projectPage } from "./studio-code.js";
 
 const COMMANDS = new Set([
   "work",
   "coder",
+  "run",
   "effort",
   "chats",
   "spaces",
@@ -125,6 +128,11 @@ async function home(view, note) {
     ]
   ];
   if (coder) {
+    const running = await activeRun(env, t);
+    if (running)
+      parts.push(
+        "<b>" + tr("● اجرای بلندمدت فعال است", "● Background project active") + " #" + running.id + "</b>"
+      );
     const stats = await env.DB.prepare(
       "SELECT COUNT(*) n,COALESCE(SUM(size),0) size FROM ws_files WHERE project_id=?"
     )
@@ -163,6 +171,7 @@ async function home(view, note) {
         b(tr("🧪 تست", "🧪 Test"), "test"),
         b("↓ ZIP", "zip")
       ]);
+    rows.push([b(tr("🚀 اجرای بلندمدت و تیم عامل‌ها", "🚀 Project runs & agents"), "job", "primary")]);
     rows.push([
       t.plan_only
         ? b(tr("🛠 فعال‌کردن ساخت", "🛠 Enable Build"), "build", "primary")
@@ -207,6 +216,16 @@ async function navigate(env, user, fa, t, action, param, extra, mid) {
     if (action === "coder" && cfg.tools.workspace === false)
       return back(tr("مدیر ابزار کدنویسی را بسته است.", "Coding has been disabled by the administrator."));
     return refresh(await switchMode(env, owner, action, param));
+  }
+  if (action === "job") return projectPanel(view, page, extra);
+  if (action === "runGoal") return projectPanel(view, null, "view", param);
+  if (coder && ["apply", "import", "restore", "confirm"].includes(action) && (await activeRun(env, t))) {
+    return back(
+      tr(
+        "برای ویرایش یا بازیابی، ابتدا اجرای پروژه را در /run متوقف کن.",
+        "Pause the project in /run before editing or restoring."
+      )
+    );
   }
   if (action === "apply") {
     const expired = () =>
@@ -384,6 +403,7 @@ async function navigate(env, user, fa, t, action, param, extra, mid) {
   }
   if (action === "plan" || action === "build") {
     if (!coder) return back(tr("اول /coder را باز کن.", "Open /coder first."));
+    if (action === "plan") await pauseProject(env, t, true);
     await db
       .prepare("UPDATE studio_threads SET plan_only=? WHERE id=?")
       .bind(action === "plan" ? 1 : 0, t.id)
@@ -430,7 +450,8 @@ export async function studioCommand(env, msg, cmd, args, fa) {
   }
   const t = await currentThread(env, msg.from.id);
   if (cmd === "project") cmd = "coder";
-  const param = ["coder", "work", "effort", "new"].includes(cmd) ? args : "";
+  if (cmd === "run") cmd = "runGoal";
+  const param = ["coder", "work", "effort", "new", "runGoal"].includes(cmd) ? args : "";
   await navigate(env, msg.from, fa, t, cmd, param);
   return true;
 }
@@ -473,7 +494,12 @@ export async function studioCallback(env, cb) {
 
 export async function studioInput(env, msg, t, fa, admin, cfg) {
   if (!t?.pending) return false;
-  const { tr, back } = await panel(env, msg.from, t, fa);
+  const inputView = await panel(env, msg.from, t, fa);
+  if (t.pending === "runGoal" || t.pending.startsWith("steer:")) {
+    await projectInput(inputView, msg.text);
+    return true;
+  }
+  const { tr, back } = inputView;
   if (textActions.has(t.pending)) {
     const title = label(msg.text);
     if (!title) {

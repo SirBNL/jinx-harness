@@ -1,3 +1,4 @@
+import { activeRun } from "./project-runs.js";
 import { inflateRawSync } from "node:zlib";
 import { crc32 } from "./zip.js";
 import { MAX_FILES_PER_PROJECT, MAX_FILE_CHARS, MAX_PROJECT_BYTES, normPath } from "../tools/workspace.js";
@@ -76,6 +77,7 @@ export async function importSources(ctx, file) {
     ctx.chat.id !== ctx.user.id
   )
     throw new Error("Unavailable");
+  if (await activeRun(ctx.env, thread)) throw new Error("Pause /run first.");
   const { files, skipped } = readSources(file);
   const db = ctx.env.DB;
   const rows = (

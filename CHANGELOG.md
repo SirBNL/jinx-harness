@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add persistent `/run` projects in private Coder chats. A single background worker coordinates role-specific agents, batches QuickJS tests and saves guarded progress, reports and token reservations in SQLite. Migration 0011 tracks file revisions. See [shared-hosting guidance](docs/PROJECT-RUNS-FA.md).
+
 - Add private Work and Coder spaces with persistent chats, localized inline navigation, per-chat effort, scoped history and import of existing private projects.
 - Add read-only planning, one-tap implementation, bounded source import, pre-edit snapshots, diff and confirmed restore, QuickJS checks and a bounded repair loop. See the [Persian user guide](docs/STUDIO-FA.md).
 

@@ -10,6 +10,8 @@ import autonomous_247_default from "../../migrations/0006_autonomous_247.sql";
 import skills_coding_v25_default from "../../migrations/0007_skills_and_coding_v25.sql";
 import task_claims_default from "../../migrations/0008_task_claims.sql";
 import telegram_delivery from "../../migrations/0009_telegram_delivery.sql";
+import projectRuns from "../../migrations/0011_project_runs.sql";
+import { startProjectWorker } from "../bot/project-worker.js";
 import studio from "../../migrations/0010_studio.sql";
 import { applyMigrations, config, defaultDbPath, exitFail, installBackups, installCrashGuard, installFileLogger, installMaxLife, installSingleInstance, makeD1, makeDurable, onShutdown, openDatabase, readAssetBytes, startIngestion } from "../../portable/runtime.mjs";
 import { cronTick } from "../bot/cron.js";
@@ -35,7 +37,8 @@ var MIGRATIONS = [
   ["0007_skills_and_coding_v25.sql", skills_coding_v25_default],
   ["0008_task_claims.sql", task_claims_default],
   ["0009_telegram_delivery.sql", telegram_delivery],
-  ["0010_studio.sql", studio]
+  ["0010_studio.sql", studio],
+  ["0011_project_runs.sql", projectRuns]
 ];
 async function main() {
   const cfg = config();
@@ -79,6 +82,7 @@ async function main() {
   env.ENGINE = nsEngine;
   env.CHAT_WORKER = nsChat;
   setQuickJsLoader(() => WebAssembly.compile(readAssetBytes(quickjs_default)));
+  startProjectWorker(env, cfg.PORTABLE_MAX_LIFE_MS);
   durable.boot();
   kickEngine(env);
   const backups = installBackups(db, dbPath, intEnv(cfg.JINX_BACKUP_KEEP, 7, { min: 1, max: 90 }));

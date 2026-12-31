@@ -409,12 +409,16 @@ function makeD1(db) {
     // the underlying connection and can be reused across those wrappers.
     schemaIdentity: db,
     prepare: (sql) => new Stmt(sql, []),
-    async batch(stmts) {
+    async batch(stmts, { requireFirstChange = false } = {}) {
       db.exec("BEGIN");
       const out = [];
       try {
         // Yielding inside a transaction lets another request join it.
-        for (const s of stmts) out.push(s.runSync());
+        for (const s of stmts) {
+          out.push(s.runSync());
+          // A lost claim or changed project must skip every dependent write.
+          if (requireFirstChange && out.length === 1 && !out[0].meta.changes) break;
+        }
         db.exec("COMMIT");
         return out;
       } catch (e) {

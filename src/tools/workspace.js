@@ -943,7 +943,10 @@ var workspaceTools = [
       if (!proj) return { error: "No project yet." };
       const paths = (Array.isArray(args.paths) ? args.paths : [args.paths]).map(normPath).filter(Boolean).slice(0, MAX_READ_FILES);
       if (!paths.length) return { error: 'Pass paths: ["src/app.js", …]' };
-      const rows2 = await allProjectFiles(ctx.env, proj.id);
+      const selected = paths.map(() => "?").join(",");
+      const rows2 = (await ctx.env.DB.prepare(
+        `SELECT path,content FROM ws_files WHERE project_id=? AND path IN (${selected})`
+      ).bind(proj.id, ...paths).all()).results;
       const byPath = new Map(rows2.map((r) => [r.path, r.content]));
       const withNumbers = args.line_numbers !== false;
       const startLine = Number(args.start_line) || 1;
@@ -995,7 +998,7 @@ var workspaceTools = [
       const filter = args.filter ? String(args.filter).toLowerCase() : "";
       const rows2 = (await allProjectFiles(ctx.env, proj.id)).filter((r) => !filter || r.path.toLowerCase().includes(filter));
       if (!rows2.length) return { project: proj.name, files: 0, note: "Empty project — write_files to add files." };
-      const tree = {};
+      const tree = Object.create(null);
       for (const row of rows2) {
         const i = row.path.lastIndexOf("/");
         const dir = i < 0 ? "." : row.path.slice(0, i);
@@ -1414,7 +1417,10 @@ var workspaceTools = [
       for (const row of rows2) files[row.path] = row.content;
       if (rows2.reduce((sum,row) => sum + row.content.length,0) > MAX_RUN_SOURCES)
         return { error: "Project exceeds the QuickJS source limit. Split it before running tests." };
-      const testFiles = Object.keys(files).filter((p) => p.endsWith(".test.js") && (!pattern || p.toLowerCase().includes(pattern))).slice(0, 25);
+      // Only a trusted scheduler context can advance through a suite.
+      const offset = ctx.testBatch?.offset ?? 0;
+      const limit = ctx.testBatch?.limit ?? 25;
+      const testFiles = Object.keys(files).filter((p) => p.endsWith(".test.js") && (!pattern || p.toLowerCase().includes(pattern))).slice(offset, offset + limit);
       if (!testFiles.length) {
         return {
           project: proj.name,

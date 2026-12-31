@@ -1,3 +1,4 @@
+import { activeRun } from "../lib/project-runs.js";
 import { workspaceTools } from "../tools/workspace.js";
 import { EFFORT } from "../lib/studio.js";
 
@@ -75,7 +76,10 @@ export async function snapshot(ctx, label) {
 
 // A turn owns one restore point, even across a checkpoint/resume.
 export async function beforeWrite(ctx) {
-  if (!ctx.studio || ctx.studio.kind !== "coder" || ctx.state.baseSnapshot) return;
+  if (!ctx.studio || ctx.studio.kind !== "coder") return;
+  if (await activeRun(ctx.env, ctx.studio))
+    throw new Error("Background project active. Ask the user to pause it in /run before editing.");
+  if (ctx.state.baseSnapshot) return;
   const saved = await snapshot(ctx, "Auto · " + (ctx.studio.title || ctx.studio.space));
   if (!saved.snapshot_id) throw new Error(saved.error || "Could not create a restore point");
   ctx.state.baseSnapshot = saved.snapshot_id;
@@ -119,13 +123,16 @@ export async function checkProject(ctx, execute) {
     syntax?.error,
     tests?.error
   ].filter(Boolean);
+  const expected = ctx.testBatch
+    ? Math.min(ctx.testBatch.limit, counts.tests - ctx.testBatch.offset)
+    : counts.tests;
   const report = {
     supported: counts.supported || 0,
     files: counts.files,
     testFiles: counts.tests || 0,
     syntax: syntax ? syntax.ok === true : null,
     tests: tests?.summary || null,
-    partial: !!tests && (tests.results?.length !== counts.tests || tests.results?.some((t) => t.tests === 0)),
+    partial: !!tests && (tests.results?.length !== expected || tests.results?.some((t) => t.tests === 0)),
     errors: errors.slice(0, 4),
     failed: !!errors.length || syntax?.ok === false
   };

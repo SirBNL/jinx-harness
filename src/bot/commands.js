@@ -1,3 +1,4 @@
+import { pauseProject } from "../lib/project-runs.js";
 import { currentThread, isPrivate } from "../lib/studio.js";
 import { studioCommand } from "./studio.js";
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/bot/commands.js
@@ -688,6 +689,9 @@ Just write anything \u2014 or start from /menu.`;
     case "stop": {
       const { setCancellation: setCancellation2 } = await import("../lib/settings.js");
       await setCancellation2(env, msg.chat.id, 120);
+      if (await pauseProject(env,thread)) {
+        return say(env,msg.chat.id,fa ? "⏸ اجرای پروژه متوقف شد. برای ادامه /run را باز کن." : "⏸ Project paused. Resume with /run.");
+      }
       await say(env, msg.chat.id, fa ? "\u23F9 \u062A\u0644\u0627\u0634 \u0645\u06CC\u200C\u06A9\u0646\u0645 \u0647\u0645\u06CC\u0646\u062C\u0627 \u0645\u062A\u0648\u0642\u0641 \u0634\u0648\u0645." : "\u23F9 Trying to stop right here.");
       return;
     }

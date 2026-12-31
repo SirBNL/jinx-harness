@@ -4,6 +4,7 @@
 const COMMAND_REGISTRY = Object.freeze([
   { command: "work", aliases: [], fa: "محیط کار، تحقیق و اسناد", en: "Work · research, documents and tasks", category: "core", inMenu: true },
   { command: "coder", aliases: ["project"], fa: "پروژه، ویرایش کد و تست", en: "Coder · projects, edits and tests", category: "core", inMenu: true },
+  { command: "run", aliases: [], fa: "اجرای بلندمدت پروژه و مدیریت عامل‌ها", en: "Run or manage a long project", category: "chat", inMenu: true },
   { command: "chats", aliases: [], fa: "گفتگوهای محیط فعال", en: "Switch chats", category: "chat", inMenu: true },
   { command: "spaces", aliases: [], fa: "انتخاب محیط کاری یا پروژه", en: "Switch workspaces and projects", category: "chat", inMenu: true },
   { command: "effort", aliases: [], fa: "میزان تلاش در این گفتگو", en: "Adjust this chat’s effort level", category: "chat", inMenu: true },
