@@ -5,6 +5,17 @@
 import { detectModelContext, estimateCostUsd, estimateMessageTokens } from "./model-context.js";
 import { escHtml, now } from "./util.js";
 
+// Use the same partition on both sides of the 24-hour budget checks.
+export const BACKGROUND_SOURCES = ["job", "autonomous", "watcher", "webhook", "mission", "digest", "project"];
+export async function tokensUsedToday(env, userId, background) {
+  const filter = background ? "IN" : "NOT IN";
+  const row = await env.DB.prepare(
+    `SELECT COALESCE(SUM(total_tokens),0) AS total FROM token_usage
+     WHERE user_id=? AND ts>=? AND source ${filter} (${BACKGROUND_SOURCES.map(() => "?").join(",")})`
+  ).bind(userId, now() - 86400, ...BACKGROUND_SOURCES).first();
+  return Number(row?.total) || 0;
+}
+
 const RANGES = {
   "24h": { sec: 86400, fa: "۲۴ ساعت اخیر", en: "Last 24h" },
   "7d": { sec: 7 * 86400, fa: "۷ روز اخیر", en: "Last 7d" },
@@ -16,7 +27,8 @@ let schemaReadyDbs = new WeakSet();
 
 async function ensureTokenTables(env) {
   if (!env?.DB) return false;
-  if (schemaReadyDbs.has(env.DB)) return true;
+  const identity = env.DB.schemaIdentity ?? env.DB;
+  if (schemaReadyDbs.has(identity)) return true;
   try {
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS token_usage (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -50,7 +62,7 @@ async function ensureTokenTables(env) {
       fill_pct_before REAL NOT NULL DEFAULT 0,
       messages_compacted INTEGER NOT NULL DEFAULT 0
     )`).run();
-    schemaReadyDbs.add(env.DB);
+    schemaReadyDbs.add(identity);
     return true;
   } catch {
     return false;

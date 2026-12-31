@@ -4,7 +4,7 @@
 //
 //  Checks the whole chain before you rely on it: files, config, database,
 //  write permissions, Telegram connection, AI provider connection, disk.
-//  Read-only — changes nothing.
+//  Uses a temporary file to verify write permission.
 // ═══════════════════════════════════════════════════════════════════════════
 'use strict';
 
@@ -18,7 +18,7 @@ let failed = 0;
 function ok(name, detail) { results.push(['✓', name, detail || '']); }
 function bad(name, detail) { results.push(['✗', name, detail || '']); failed++; }
 function warn(name, detail) { results.push(['⚠', name, detail || '']); }
-function ok_or(cond, name, detail) { cond ? ok(name, detail) : bad(name, detail); }
+function ok_or(cond, name, error, detail) { cond ? ok(name, detail) : bad(name, error); }
 
 function fmtB(n) {
   n = Number(n) || 0;
@@ -28,37 +28,22 @@ function fmtB(n) {
   return n + ' B';
 }
 
-function envMap() {
-  const out = { ...process.env };
-  try {
-    for (const line of fs.readFileSync(path.join(ROOT, 'portable', '.env'), 'utf8').split(/\r?\n/)) {
-      const t = line.trim();
-      if (!t || t.startsWith('#')) continue;
-      const eq = t.indexOf('=');
-      if (eq <= 0) continue;
-      const k = t.slice(0, eq).trim();
-      let v = t.slice(eq + 1).trim();
-      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-      if (!(k in out) || !out[k]) out[k] = v;
-    }
-  } catch { /* no .env yet */ }
-  return out;
-}
+const { readEnv, providerKey, hasPanelSecret } = require('./portable/config.cjs');
 
 async function main() {
-  const env = envMap();
-  console.log('\n🩺 Jinx Harness v2.1.0 — pre-flight self-test\n' + '─'.repeat(52));
+  const env = { ...readEnv(ROOT), ...process.env };
+  console.log('\n🩺 Jinx Harness v' + require('./package.json').version + ' — pre-flight self-test\n' + '─'.repeat(52));
 
   // 1. Node
   const v = process.versions.node;
   const major = Number(v.split('.')[0]);
-  if (major >= 22) ok('Node version', `v${v} (great — built-in node:sqlite)`);
+  if (require('node:module').isBuiltin('node:sqlite')) ok('Node version', `v${v} (great — built-in node:sqlite)`);
   else if (major >= 18) warn('Node version', `v${v} works, 22+ recommended (needs sql.js fallback: npm install sql.js)`);
   else bad('Node version', `v${v} is too old — 18+ required`);
 
   // 2. Package files
-  ok_or(fs.existsSync(path.join(ROOT, 'dist', 'portable.cjs')), 'Agent bundle (dist/portable.cjs)',
-    fs.existsSync(path.join(ROOT, 'dist', 'portable.cjs')) ? fmtB(fs.statSync(path.join(ROOT, 'dist', 'portable.cjs')).size) : 'missing — incomplete upload');
+  const bundle = fs.statSync(path.join(ROOT, 'dist', 'portable.cjs'), { throwIfNoEntry: false });
+  ok_or(bundle?.isFile(), 'Agent bundle (dist/portable.cjs)', 'missing — incomplete upload', fmtB(bundle?.size));
   const mcpOk = fs.existsSync(path.join(ROOT, 'mcp-bridge.cjs'));
   const oauthOk = fs.existsSync(path.join(ROOT, 'mcp-oauth.cjs'));
   if (mcpOk && oauthOk) ok('MCP bridge (mcp-bridge.cjs + mcp-oauth.cjs)', 'v2.1 client — plain / API-key / OAuth servers + agent self-connect');
@@ -70,34 +55,38 @@ async function main() {
   else warn('Engine v2.1 patches', 'dist/portable.cjs looks pre-2.1 — re-upload the bundle');
   try {
     const patched = fs.readFileSync(path.join(ROOT, 'dist', 'portable.cjs'), 'utf8').includes('mcp-bridge.cjs');
-    ok_or(patched, 'MCP bridge wired into engine', patched ? '' : 'bundle is pre-v2 — re-upload dist/portable.cjs');
+    ok_or(patched, 'MCP bridge wired into engine', 'bundle is pre-v2 — re-upload dist/portable.cjs');
   } catch { /* bundle already reported */ }
   const wasm = fs.existsSync(path.join(ROOT, 'dist')) &&
     fs.readdirSync(path.join(ROOT, 'dist')).find((f) => /^quickjs.*\.wasm$/.test(f));
   if (wasm) ok('QuickJS/WASM engine (run_js)', wasm);
   else warn('QuickJS/WASM engine', 'not shipped — run_js falls back to the built-in interpreter');
-  ok_or(fs.existsSync(path.join(ROOT, 'portable', '.env')), 'Configuration (portable/.env)',
-    'missing → open /setup in your browser to create it');
-
-  // 3. Secrets (only if .env exists)
+  // 3. Configuration may be supplied entirely by the hosting environment.
   const tok = env.BOT_TOKEN || '';
-  const key = env.JINX_API_KEY || '';
+  const key = providerKey(env);
   const base = String(env.JINX_BASE_URL || '').replace(/\/+$/, '');
-  const model = env.JINX_MODEL || '';
+  const model = env.JINX_MODEL?.trim() || '';
+  ok_or(!!(tok && key && base && model), 'Configuration (environment or portable/.env)',
+    'incomplete → open /setup in your browser or set the required variables');
   if (tok || key) {
-    ok_or(/^\d+:[\w-]{20,}$/.test(tok), 'Telegram bot token', tok ? '…' + tok.slice(-6) : 'missing');
-    ok_or(key.length >= 8, 'AI API key', key ? '…' + key.slice(-4) : 'missing');
-    ok_or(/^https?:\/\//.test(base), 'AI base URL', base || 'missing');
-    ok_or(!!model, 'AI model', model || 'missing');
-    ok_or(!!(env.WEBHOOK_SECRET && env.WEBHOOK_SECRET.length >= 16), 'Panel secret (WEBHOOK_SECRET)', 'needed for /admin');
+    ok_or(/^\d+:[\w-]{20,}$/.test(tok), 'Telegram bot token', 'missing or invalid');
+    ok_or(!!key, 'AI API key', 'missing');
+    ok_or(/^https?:\/\//.test(base), 'AI base URL', 'missing or invalid');
+    ok_or(!!model, 'AI model', 'missing', model);
+    const secret = env.WEBHOOK_SECRET?.trim();
+    ok_or(hasPanelSecret(secret) && secret.length >= 16, 'Panel secret (WEBHOOK_SECRET)', 'set a unique random secret of at least 16 characters');
+    if (env.PORTABLE_MODE === 'webhook') {
+      ok_or(!!env.PORTABLE_WEBHOOK_URL?.trim(), 'Webhook URL', 'set PORTABLE_WEBHOOK_URL');
+      ok_or(/^[A-Za-z0-9_-]{1,256}$/.test(secret || ''), 'Telegram webhook secret format', 'use up to 256 letters, digits, _ or -');
+    }
   }
 
   // 4. Write permission
   const dataDir = path.join(ROOT, 'portable', 'data');
   try {
     fs.mkdirSync(dataDir, { recursive: true });
-    const probe = path.join(dataDir, '.write-test');
-    fs.writeFileSync(probe, 'ok');
+    const probe = path.join(dataDir, '.write-test-' + require('node:crypto').randomUUID());
+    fs.writeFileSync(probe, 'ok', { flag: 'wx' });
     fs.rmSync(probe, { force: true });
     ok('Write permission (portable/data)', '');
   } catch (e) {
@@ -146,7 +135,8 @@ async function main() {
         headers: { Authorization: 'Bearer ' + key },
         signal: AbortSignal.timeout(10_000),
       });
-      if (res.status < 500) ok('AI provider connection', `${base} → HTTP ${res.status} • ${Date.now() - t0}ms`);
+      if (res.ok) ok('AI provider connection', `HTTP ${res.status} • ${Date.now() - t0}ms`);
+      else if ([404, 405].includes(res.status)) warn('AI provider connection', 'provider does not expose /models');
       else bad('AI provider connection', `HTTP ${res.status}`);
     } catch (e) {
       bad('AI provider connection', String(e.message || e));
@@ -190,7 +180,7 @@ async function main() {
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'jinx-harness-check', version: '2.0.0' } } }),
           signal: AbortSignal.timeout(Number(env.JINX_MCP_TIMEOUT_MS) || 15_000),
         });
-        if (!init.ok) { bad('MCP server “' + s.name + '”', 'HTTP ' + init.status + ' — ' + s.url); continue; }
+        if (!init.ok) { bad('MCP server “' + s.name + '”', 'HTTP ' + init.status); continue; }
         const sessionId = init.headers.get('mcp-session-id') || undefined;
         const list = await fetch(s.url, {
           method: 'POST',
@@ -205,7 +195,15 @@ async function main() {
           signal: AbortSignal.timeout(Number(env.JINX_MCP_TIMEOUT_MS) || 15_000),
         });
         const j2 = await list.json().catch(() => ({}));
-        const n = j2 && j2.result && Array.isArray(j2.result.tools) ? j2.result.tools.length : 0;
+        if (!list.ok || j2.error) {
+          bad('MCP server “' + s.name + '”', 'tools/list failed (HTTP ' + list.status + ')');
+          continue;
+        }
+        if (!Array.isArray(j2.result?.tools)) {
+          warn('MCP server “' + s.name + '”', 'could not verify tool list');
+          continue;
+        }
+        const n = j2.result.tools.length;
         ok('MCP server “' + s.name + '”', n + ' tool(s) • ' + (Date.now() - t0) + 'ms');
       } catch (e) {
         bad('MCP server “' + s.name + '”', String(e.message || e));

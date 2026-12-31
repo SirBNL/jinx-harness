@@ -47,6 +47,7 @@ async function claimOrOpen(env, msg, adminFlag) {
     );
     try {
       await setMyCommands(env, [
+        ...telegramMenuCommands("fa"),
         { command: "admin", description: "\u{1F6E0} \u0628\u0627\u0632\u06A9\u0631\u062F\u0646 \u067E\u0646\u0644 \u0645\u062F\u06CC\u0631\u06CC\u062A" }
       ], { type: "chat", chat_id: from.id });
     } catch {

@@ -56,6 +56,13 @@ function startMock(file) {
   });
 }
 function ctrl(mock, obj) {
+  // Exit commands close stdout without sending a JSON reply.
+  if (obj.op === 'exit') return new Promise(resolve => {
+    if (mock.child.exitCode !== null || mock.child.signalCode !== null) return resolve();
+    const timer = setTimeout(() => mock.child.kill(), 2000);
+    mock.child.once('exit', () => { clearTimeout(timer); resolve(); });
+    mock.child.stdin.end(JSON.stringify(obj) + '\n');
+  });
   return new Promise((resolve) => {
     let buf = '';
     const h = (c) => {
@@ -129,7 +136,7 @@ function myChatMemberUpdate(adderId) {
 
   // 1. fresh fixture
   const FIX = fs.mkdtempSync(path.join(os.tmpdir(), 'jx-sec-'));
-  fs.cpSync(ROOT, FIX, { recursive: true, filter: (src) => !/[/\\](node_modules|\.git|portable[/\\]\.env)$/.test(src) });
+  fs.cpSync(ROOT, FIX, { recursive: true, filter: (src) => !/[/\\](node_modules|\.git|portable[/\\](?:data|\.env.*|mcp\.json))$/.test(src) });
   try { fs.rmSync(path.join(FIX, 'portable', 'data'), { recursive: true, force: true }); } catch { /* ok */ }
   fs.mkdirSync(path.join(FIX, 'portable', 'data'), { recursive: true });
   T('fixture: repo copied', fs.existsSync(path.join(FIX, 'dist', 'portable.cjs')));
@@ -163,7 +170,7 @@ function myChatMemberUpdate(adderId) {
   const bootLog = [];
   const agent = spawn(process.execPath, [path.join(FIX, 'app.js')], {
     cwd: FIX,
-    env: (() => { const _e = { ...process.env, JINX_FORCE_FETCH_SHIM: '0', HOME: FIX }; delete _e.PORT; return _e; })(),
+    env: { PATH: process.env.PATH, HOME: FIX, JINX_FORCE_FETCH_SHIM: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   agent.stdout.on('data', (c) => { bootLog.push(String(c)); });

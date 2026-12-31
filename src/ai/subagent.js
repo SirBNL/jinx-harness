@@ -4,7 +4,7 @@ import { StreamFailure, chat } from "./client.js";
 import { subagentPrompt } from "./prompts.js";
 import { smartCompactTranscript } from "../lib/compact.js";
 import { detectModelContext, estimateMessageTokens, estimateTranscriptTokens } from "../lib/model-context.js";
-import { recordCompactionEvent, recordTokenUsage } from "../lib/tokens.js";
+import { BACKGROUND_SOURCES, recordCompactionEvent, recordTokenUsage } from "../lib/tokens.js";
 import { now, truncate } from "../lib/util.js";
 import { SUBAGENT_FORBIDDEN, executeTool } from "../tools/index.js";
 
@@ -41,7 +41,7 @@ async function runSubAgents(env, ctx, tasks, opts) {
   const budgetExhausted = () => !!opts.subreq && opts.subreq.used >= SUBAGENT_SUBREQ_CEIL;
   const runOne = async (task, idx) => {
     const specs = specsFor(opts.specs, task.tools);
-    const subCtx = { ...ctx, allowedTools: new Set(specs.map((s) => s.function.name)) };
+    const subCtx = { ...ctx, isSubagent: true, allowedTools: new Set(specs.map((s) => s.function.name)) };
     const report = {
       name: task.name,
       goal: task.goal,
@@ -92,6 +92,7 @@ async function runSubAgents(env, ctx, tasks, opts) {
         const estPrompt = estimateTranscriptTokens(msgs, specs);
         const res = await chat(env, {
           messages: msgs,
+          effort: ctx.studio?.effort,
           tools: specs.length ? specs : void 0,
           stream: false,
           temperature: opts.temperature,
@@ -103,7 +104,7 @@ async function runSubAgents(env, ctx, tasks, opts) {
           chatId: ctx.chat?.id ?? 0,
           model: res.model || subModelSpec.model || env.JINX_MODEL || "",
           modelSpec: subModelSpec,
-          source: "subagent",
+          source: BACKGROUND_SOURCES.includes(ctx.source) ? ctx.source : "subagent",
           usage: res.usage,
           estimatedPrompt: estPrompt,
           estimatedCompletion: estimateMessageTokens(m),

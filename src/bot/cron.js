@@ -3,7 +3,7 @@
 import { expireDeliveries } from "./media.js";
 import { runAgent } from "../ai/agent.js";
 import { __JINX_V9__ } from "../core/cortex-v9.js";
-import { autonomousTick } from "../lib/autonomous.js";
+import { autonomousTick, checkBackgroundTokenBudget } from "../lib/autonomous.js";
 import { runDueTasks } from "./scheduler.js";
 import { logEvent } from "../lib/log.js";
 import { getConfig, getSnapshot } from "../lib/settings.js";
@@ -12,6 +12,7 @@ import { now } from "../lib/util.js";
 async function cronTick(env, opts = {}) {
   const t0 = now();
   const tickStart = Date.now();
+  env.wakeProjects?.();
   const cfg = await getConfig(env);
   let autonomousStats = null;
   try { await __JINX_V9__.cronMaintenance(env, cfg); } catch {}
@@ -25,7 +26,7 @@ async function cronTick(env, opts = {}) {
     ).bind(t0, t0, t0 - interval * 60).run();
     if (claim.meta.changes) {
       const snap = await getSnapshot(env);
-      if (snap.admin_id) {
+      if (snap.admin_id && (await checkBackgroundTokenBudget(env, snap.admin_id)).ok) {
         try {
           await runAgent(env, {
             chat: { id: snap.admin_id, type: "private" },

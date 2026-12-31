@@ -6,7 +6,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/release-v2.6.0-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v2.6.1-f59e0b?style=flat-square)](CHANGELOG.md)
 [![Node](https://img.shields.io/badge/node-20%2B-10b981?style=flat-square)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
@@ -26,6 +26,20 @@
 <div dir="rtl">
 
 **Jinx Harness** یک موتور خودمیزبان (Self-Hosted) برای اجرای Agentهای خودمختار ۲۴/۷ در تلگرام است که به‌صورت یک باندل مستقل Node.js (`dist/portable.cjs`) آماده شده. هر مدل سازگار با OpenAI، Anthropic، Gemini، OpenRouter یا مدل‌های محلی را به **۳۲ اسکیل مهندسی‌شده**، **نصب‌کننده رسمی اسکیل از گیت‌هاب**، **ورک‌اسپیس کدنویسی در سطح IDE** درون سندباکس QuickJS WebAssembly، **دیده‌بان‌ها و وب‌هوک‌های صفر-توکن**، **سرورهای MCP با OAuth 2.0**، **فشرده‌سازی هوشمند کانتکست** و **تله‌متری ساعتی توکن** متصل می‌کند — طوری که حتی روی هاست اشتراکی cPanel بدون Docker، Redis، Postgres یا `npm install` به‌سادگی اجرا می‌شود.
+
+## اجرای بلندمدت پروژه
+
+در یک گفتگوی خصوصی Coder، فرمان `/run` را بفرست. پس از تعیین هدف و تأیید بودجه، مدیر پروژه بین عامل‌های تحلیل، پیاده‌سازی و تست کار تقسیم می‌کند. بازبین جداگانه فایل‌ها را بررسی می‌کند. وضعیت هر گام در SQLite ذخیره می‌شود. با `/run` گزارش‌ها را ببین، مکث کن یا راهنمایی بده. سقف ۸۰ میلیون توکن برای مجموع فراخوانی‌های پروژه است. سقف اولیهٔ مصرف پس‌زمینه ۱۵۰ هزار توکن در ۲۴ ساعت است.
+
+[راهنمای اجرا، هزینه، تنظیم Cron و بازیابی](docs/PROJECT-RUNS-FA.md)
+
+## محیط‌های Work و Coder
+
+در گفتگوی خصوصی، با `/work` سراغ اسناد، تحقیق و پیگیری کارها برو. برای یک پروژهٔ واقعی `/coder فروشگاه` را بفرست، با `/import` سورس را وارد کن و با `/plan` بررسی فقط‌خواندنی را شروع کن. دکمهٔ «پیاده‌سازی همین طرح» ویرایش را آغاز می‌کند. تغییرات، نسخه‌های بازگشت، تست و ZIP از همان پیام در دسترس‌اند.
+
+با `/spaces` محیط و با `/chats` گفتگو را عوض کن. `/new` سابقهٔ قبلی را حفظ می‌کند. در هر گفتگو با `/effort` یکی از چهار سطح تلاش را انتخاب کن. اجرای درون ربات از JavaScript و CommonJS در QuickJS پشتیبانی می‌کند.
+
+[راهنمای فارسی، مثال پروژه، محدودیت‌ها و ارتقا](docs/STUDIO-FA.md)
 
 ## دریافت ریلز، آهنگ و متن ترانه در پیوی
 
@@ -107,7 +121,7 @@
 
 ## معماری
 
-هسته زیرساخت (`src/core/*`) به‌طور کامل از موتور استدلال و ادراک خودمختار (`src/lib/*`)، پل MCP (`src/mcp/*`) و گاردهای امنیتی (`src/security/*`) جدا شده است. هر پیام ورودی، وب‌هوک یا پالس ضربان قلب پیش از اجرا از اعتبارسنجی تنظیمات، کنترل دسترسی/بودجه و لایه سانسور اسرار عبور می‌کند.
+هسته زیرساخت (`src/core/*`) به‌طور کامل از موتور استدلال و ادراک خودمختار (`src/lib/*`)، پل MCP (`mcp-bridge.cjs`, `mcp-oauth.cjs`) و گاردهای امنیتی (`src/security/*`) جدا شده است. هر پیام ورودی، وب‌هوک یا پالس ضربان قلب پیش از اجرا از اعتبارسنجی تنظیمات، کنترل دسترسی/بودجه و لایه سانسور اسرار عبور می‌کند.
 
 </div>
 
@@ -134,13 +148,13 @@ src/
 │   ├── model-context.js     # 5-tier model context window resolver
 │   ├── compact.js           # 3-stage progressive compactor + extractive fallback
 │   ├── tokens.js            # Hourly per-user SQLite telemetry, sparklines & cost
-│   ├── power-commands.js    # /mode, /export, /undo, /pin, /pins, /doctor
+│   ├── serialize.js         # Per-chat sequencing, guest isolation and interrupts
 │   └── log.js               # Secret-safe structured logger
 ├── skills/
 │   ├── github.js            # Official GitHub skill resolver, companion fetcher & updater
 │   ├── types.js             # YAML frontmatter parser & static skill security auditor
 │   └── library/             # 32 engineered domain playbooks (EN/FA synonym-indexed)
-├── mcp/                     # MCP JSON-RPC client, OAuth 2.0 PKCE + DCR, approval gate
+├── bot/                     # Commands, update dispatcher and scheduled task delivery
 ├── security/
 │   └── jinx-sec.js          # Fail-closed channel ownership ACL & sensitive tool guards
 └── tools/                   # 80+ native tools, IDE coding workspace, QuickJS WASM sandbox
@@ -202,7 +216,7 @@ src/
 | `/heartbeat` | ادمین | مشاهده وضعیت زنده موتور ۲۴/۷ و دریافت دستور یک‌خطی Cron Job برای cPanel |
 | `/tokens [all \| <uid>]` | کاربر / ادمین | نمودار ۲۴ساعته، ساعت پیک، تفکیک کش/استدلال، برآورد هزینه و گیج کانتکست |
 | `/compact [status \| now]` | کاربر | بررسی فشار فعلی کانتکست یا اجرای دستی فشرده‌سازی مرحله‌ای |
-| `/mode [concise \| deep \| coder \| tutor \| exec] [lang]` | کاربر | تنظیم سبک پاسخ‌دهی و زبان خروجی برای هر چت |
+| `/mode` و `/style` | کاربر | مجوز اجرای ابزارها و سبک پاسخ |
 | `/pin <note>` و `/pins` | کاربر | پین کردن نکات دائمی مقاوم در برابر فشرده‌سازی |
 | `/undo` | کاربر | بازگشت تمیز یک نوبت به عقب در تاریخچه چت |
 | `/export [md \| html \| json]` | کاربر | خروجی گرفتن از مکالمه به‌صورت فایل قابل دانلود در تلگرام |
@@ -213,14 +227,22 @@ src/
 
 ## شروع سریع
 
+**ارتقا به کد این شاخه** — پردازش قبلی و کرون را متوقف کن. از کل نصب شامل `portable/.env`، پوشهٔ `portable/data/` و در صورت وجود `portable/mcp.json` پشتیبان بگیر. همهٔ فایل‌های نسخهٔ جدید از جمله `portable/config.cjs` را نصب کن، تنظیمات و داده‌ها را برگردان و فقط یک نمونه را اجرا کن. حتی برای polling باید مقدار نمونه یا خالی `WEBHOOK_SECRET` را عوض کنی. دستور تولید کلید در [فایل نمونه](portable/.env.example) آمده است. تغییر این مقدار، توکن پیش‌فرض کرون را هم عوض می‌کند. دستور تازه را با `/heartbeat` در چت خصوصی مدیر بگیر.
+
+لینک زیر مربوط به آخرین انتشار رسمی است. برای تغییرات منتشرنشده، از بستهٔ ساخته‌شده از همین شاخه یا روش نصب از سورس استفاده کن.
+
 ### هاست اشتراکی (cPanel — بدون SSH)
 
-1. [بستهٔ آمادهٔ هاست اشتراکی](https://github.com/SirBNL/jinx-harness/releases/tag/v2.6.0) را در پوشهٔ برنامه روی cPanel استخراج کن.
+1. [بستهٔ آمادهٔ هاست اشتراکی](https://github.com/SirBNL/jinx-harness/releases/latest) را در پوشهٔ برنامه روی cPanel استخراج کن.
 2. در بخش **Setup Node.js App** فایل شروع را روی `app.js` بگذار. نسخهٔ ۲۴ Node.js پشتیبانی داخلی از SQLite دارد. بستهٔ هاست اشتراکی sql.js را برای Node.js 20 هم همراه دارد.
-3. آدرس دامنه را در مرورگر باز کن تا ویزارد نصب توکن بات تلگرام، کلید API و وب‌هوک را تنظیم کند.
+3. سایت را با HTTPS باز کن. در این شاخه برای نصب تازه، محتوای `portable/data/setup-key.txt` را از فایل‌منیجر هاست در فرم نصب وارد کن. این کلید با راه‌اندازی مجدد فرم عوض می‌شود. بعد مشخصات تلگرام و مدل را وارد کن. نصب‌هایی که از قبل تنظیم شده‌اند از این مرحله عبور می‌کنند.
 4. *(برای خودکاری واقعی ۲۴/۷)* دستور `/heartbeat` را در چت خصوصی مدیر با ربات بفرست و دستور یک‌خطی `curl` آماده‌شده را در **cPanel → Cron Jobs** (هر ۱ یا ۲ دقیقه) قرار بده تا حتی پس از خوابیدن Passenger، موتور ۲۴/۷ بدون وقفه اجرا شود.
 
 ### سرور شخصی (VPS / Local)
+
+نسخهٔ ۲۴ Node.js پشتیبانی داخلی از SQLite دارد. در نسخهٔ ۲۰، بعد از کلون کردن برای نصب sql.js دستور `npm ci --omit=dev` را اجرا کن. متغیرهای محیطی سرور اولویت دارند. می‌توانی به‌جای `JINX_API_KEY` چند کلید جداشده با ویرگول انگلیسی در `JINX_API_KEYS` بنویسی. دستور `node app.js --check` اتصال به سرویس‌های تنظیم‌شده را بررسی می‌کند.
+
+برای محرمانه ماندن کلید، دیده‌بان وب‌هوک را در چت خصوصی بساز. سهمیه‌های تعاملی و پس‌زمینه پیش از شروع هر اجرا جداگانه بررسی می‌شوند. مصرف اجرای در حال انجام می‌تواند از سقف عبور کند.
 
 <div dir="ltr">
 
@@ -256,8 +278,8 @@ node app.js
 npm ci
 npm run build
 
-# اجرای مجموعه تست‌های واحد، امنیتی، ۲۴/۷ و سرتاسری
-node test/run-all.cjs
+# اجرای کل تست‌ها روی Node.js 22.13+ یا 24 همراه با بررسی باندل و سرویس‌های شبیه‌سازی‌شده
+npm test
 ```
 
 </div>

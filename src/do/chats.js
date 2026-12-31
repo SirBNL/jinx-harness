@@ -1,5 +1,6 @@
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/do/chats.js
 
+import { chatIdOf, isInterrupt, serialize } from "../lib/serialize.js";
 import { applySsrfTestFlag } from "../lib/ssrf.js";
 
 var SEEN_MAX = 256;
@@ -35,9 +36,8 @@ var JinxChat = class {
   /** Persist + dedup an update, then wake the processor. Returns instantly —
    *  long AI generations never ride on this HTTP request. */
   async enqueue(update) {
-    const { chatIdOf: chatIdOf2 } = await import("../lib/serialize.js");
-    if (!chatIdOf2(update)) return;
-    const id = Number(update.update_id) || Date.now();
+    if (!chatIdOf(update)) return;
+    const id = Number.isSafeInteger(update.update_id) ? update.update_id : Date.now();
     const key = `q:${String(id).padStart(14, "0")}`;
     const seen = await this.state.storage.get("seen") || [];
     if (seen.includes(id)) return;
@@ -45,21 +45,8 @@ var JinxChat = class {
       await this.state.storage.setAlarm(Date.now());
       return;
     }
-    if (update.callback_query && /^x:(appr|mode|dm):/.test(String(update.callback_query.data || ""))) {
-      this.handle(update).catch((e) => console.error("chat do sec callback failed", e));
-      await this.markSeen(id);
-      return;
-    }
-    if (update.stopped_message_generation) {
+    if (isInterrupt(update)) {
       await this.handle(update);
-      await this.markSeen(id);
-      return;
-    }
-    const stopText = (update.message?.text || "").trim().toLowerCase();
-    if (update.message && !update.message.from?.is_bot && !update.message.via_bot && (stopText === "/stop" || stopText.startsWith("/stop@") || stopText === "/cancel" || stopText.startsWith("/cancel@") || stopText === "\u0628\u0627\u06CC\u0633\u062A")) {
-      const { setCancellation: setCancellation2 } = await import("../lib/settings.js");
-      await setCancellation2(this.env, update.message.chat.id, 120).catch(() => {
-      });
       await this.markSeen(id);
       return;
     }
@@ -75,17 +62,16 @@ var JinxChat = class {
     await this.drainOne();
   }
   async handle(update, resume) {
-    const { serialize: serialize2 } = await import("../lib/serialize.js");
-    return await serialize2(this.env, update, resume);
+    return serialize(this.env, update, resume);
   }
   async drainOne() {
     const items = await this.state.storage.list({ prefix: "q:", limit: 1 });
     if (!items.size) return;
     const [key, value] = items.entries().next().value;
     const update = value;
-    const uid2 = Number(update.update_id) || 0;
+    const uid2 = Number(key.slice(2));
     const ckptKey = `ckpt:${uid2}`;
-    const resume = uid2 ? await this.state.storage.get(ckptKey) : void 0;
+    const resume = await this.state.storage.get(ckptKey);
     let guardTimer = null;
     let res = null;
     try {
@@ -128,7 +114,7 @@ var JinxChat = class {
       await this.state.storage.setAlarm(Date.now());
       return;
     }
-    if (uid2) await this.state.storage.delete(ckptKey).catch(() => {
+    await this.state.storage.delete(ckptKey).catch(() => {
     });
     await this.state.storage.delete(key);
     await this.markSeen(uid2);
@@ -136,7 +122,7 @@ var JinxChat = class {
     if (rest.size) await this.state.storage.setAlarm(Date.now());
   }
   async markSeen(id) {
-    if (!id) return;
+    if (!Number.isSafeInteger(id)) return;
     const seen = await this.state.storage.get("seen") || [];
     seen.push(id);
     await this.state.storage.put("seen", seen.slice(-SEEN_MAX));

@@ -481,9 +481,9 @@ var __JINX_V9__ = (function () {
           } else {
             // v2.6 Second-Brain Auto-Ingest: parse PDF (with ToUnicode CMap), DOCX, XLSX, PPTX, MD, CSV, HTML, Code/Text & index permanently in SQLite!
             let kbRes = null;
-            if (env && env.DB && msg && msg.chat && msg.chat.id) {
+            if (env && env.DB && msg && msg.chat && msg.chat.id && msg.studio?.kind !== "coder") {
               kbRes = await ingestDocument(env, {
-                chatId: msg.chat.id,
+                chatId: msg.studio?.scope ?? msg.chat.id,
                 userId: msg.from && msg.from.id != null ? msg.from.id : null,
                 scope: "chat",
                 filename: name,

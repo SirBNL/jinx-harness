@@ -25,10 +25,13 @@ import { composeRichDoc, harvestUrls, hasImageRefs, imageUrlsOf, splitImageRefs,
 import { clearCancellation, getSnapshot, isCancelled } from "../lib/settings.js";
 import { TOOL_SLOT, premiumMap, resolveSlot, slotBindings } from "../lib/slots.js";
 import { sendChatAction, sendDocument, sendDraft, sendMessage, sendPhotoByUrl, sendRawText, sendRichDraft, sendRichMessage, answerGuestQuery } from "../lib/tg.js";
-import { recordCompactionEvent, recordTokenUsage } from "../lib/tokens.js";
+import { BACKGROUND_SOURCES, recordCompactionEvent, recordTokenUsage } from "../lib/tokens.js";
 import { draftId, escHtml, isRtlText, now, pickLang, sleep, truncate } from "../lib/util.js";
 import { JinxSec } from "../security/jinx-sec.js";
 import { catalogLines } from "../skills/index.js";
+import { coderPrompt, effortPrompt, reportText, studioAllows, verifyEdits } from "./studio.js";
+import { currentThread, isPrivate, limits, nameThread, projectRevision, threadFor } from "../lib/studio.js";
+import { turnButtons } from "../bot/studio-buttons.js";
 import { PARALLEL_SAFE_TOOLS, enabledToolSpecs, executeTool } from "../tools/index.js";
 
 function wrapCountingDb(db, ledger) {
@@ -138,7 +141,7 @@ function splitForTelegram(text, max = 3e3) {
 }
 async function historyFromDb(env, chatId, limit) {
   const rows2 = await env.DB.prepare(
-    `SELECT role, content FROM messages WHERE chat_id = ? AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY ts DESC LIMIT ?`
+    `SELECT role, content FROM messages WHERE chat_id = ? AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY ts DESC, id DESC LIMIT ?`
   ).bind(chatId, limit).all();
   return (rows2.results || []).reverse().map((r) => {
     let text = stripThink(r.content || "").content;
@@ -168,19 +171,34 @@ async function runAgent(env, req) {
   env = runEnv;
   const snap = await getSnapshot(env);
   const cfg = snap.config;
-  const lang = pickLang(req.user?.language_code, cfg.lang.default);
+  const resume = req.resume;
+  const interactive = req.source === "private" && !req.answerWidget && isPrivate(req.chat, req.user);
+  const studio = interactive ? (resume?.threadId
+    ? await threadFor(env, req.user.id, resume.threadId)
+    : await currentThread(env, req.user.id)) : null;
+  if (studio?.kind === "coder" && cfg.tools.workspace === false) {
+    await sendMessage(env, req.chat.id, (req.lang || req.user.language_code || cfg.lang.default).startsWith("fa")
+      ? "کدنویسی غیرفعال است. با /work به محیط کار برگرد." : "Coding is disabled. Use /work to return to Work.");
+    return { ok: false, error: "Workspace disabled" };
+  }
+  if (interactive && !studio) return { ok: false, error: "Conversation unavailable" };
+  const coder = studio?.kind === "coder";
+  const scope = studio?.scope ?? req.chat.id;
+  const budget = studio && limits(studio, cfg);
+  const lang = req.lang || pickLang(req.user?.language_code, cfg.lang.default);
   const admin = !!req.user && snap.admin_id === req.user.id;
   const hasBrowser = cfg.tools.browser !== false; // v3: the local fetch+render engine works without env.BROWSER
   const fa = lang.startsWith("fa");
-  const resume = req.resume;
   const ctx = {
+    studio,
     env,
     chat: req.chat,
     user: req.user,
     admin,
     source: req.source,
+    answerWidget: req.answerWidget,
     files: /* @__PURE__ */ new Map(),
-    state: {},
+    state: { ...resume?.codeState },
     toolCalls: resume?.toolCalls ?? 0,
     taskId: req.taskId,
     lang,
@@ -203,26 +221,27 @@ async function runAgent(env, req) {
   if (resume?.planWidget) ctx.state.planWidget = resume.planWidget;
   if (resume?.planTitle) ctx.state.planTitle = resume.planTitle;
   if (resume?.askSeq) ctx.state.askSeq = resume.askSeq;
-  const isBgJob = req.source === "job" || req.source === "autonomous" || req.source === "mission";
+  const isBgJob = BACKGROUND_SOURCES.includes(req.source);
   let history = [];
   if (!resume) {
     if (isBgJob) {
       history = req.jobHistory || [];
     } else if (req.source === "private" || req.source === "group") {
-      history = await historyFromDb(env, req.chat.id, cfg.agent.context_messages);
+      history = await historyFromDb(env, scope, budget?.history ?? cfg.agent.context_messages);
     }
   }
   const userPrefs = !resume && req.user?.id ? await getUserPrefs(env, req.user.id).catch(() => null) : null;
   const userStyleDirective = userPrefs ? stylePromptDirective(userPrefs) : "";
   const guest = req.source === "guest";
-  const social = isSocialTurn(env, req);
-  const system = resume ? "" : buildSystemPrompt(env, {
+  const social = !coder && isSocialTurn(env, req);
+  const system = resume ? "" : coder ? await coderPrompt(env, studio, userStyleDirective) : buildSystemPrompt(env, {
+    work: studio?.kind === "work",
     social,
     user: req.user,
     chat: req.chat,
     // v3: guests get their OWN small memory (scope 'guest', keyed by person, never
     // mixed into private-chat memory which reads scopes 'chat'/'user' only)
-    memories: req.source === "guest" ? await JinxSec.guestMemoriesFor(env, req.user?.id ?? 0) : await memoriesFor(env, req.chat.id, req.user?.id ?? void 0, req.text),
+    memories: req.source === "guest" ? await JinxSec.guestMemoriesFor(env, req.user?.id ?? 0) : await memoriesFor(env, scope, req.user?.id ?? void 0, req.text),
     guest: req.source === "guest",
     jobGoal: req.jobGoal,
     settings: cfg,
@@ -233,8 +252,8 @@ async function runAgent(env, req) {
     // deliberately pick them (the fix for "can't use premium emoji right").
     premiumAlts: !social && !guest && cfg.premium.custom_emoji ? Array.from((await premiumMap(env)).keys()).slice(0, 40) : [],
     skillCatalog: social || guest ? [] : await catalogLines(env).catch(() => []),
-    knowledgeDocs: social || req.source === "guest" ? [] : await buildAmbientArchiveSummary(env, { chatId: req.chat.id, userId: req.user?.id ?? null, limit: 8 }).catch(() => []),
-    toolGroups: social ? [] : Object.entries(cfg.tools).filter(([, on]) => on).map(([name]) => name)
+    knowledgeDocs: social || req.source === "guest" ? [] : await buildAmbientArchiveSummary(env, { chatId: scope, userId: req.user?.id ?? null, limit: 8 }).catch(() => []),
+    toolGroups: social ? [] : Object.entries(cfg.tools).filter(([k, on]) => on && (!studio || !["workspace","run_js"].includes(k))).map(([name]) => name)
   });
   const bgPromptTurn = req.source === "autonomous" || req.source === "mission"
     ? "[Proactive 24/7 wake-up] Evaluate the trigger or mission goal using tools as needed. If nothing warrants interrupting the user right now, reply with EXACTLY: [[SILENT]]"
@@ -251,12 +270,14 @@ async function runAgent(env, req) {
     }
   }
   const historyText = String(req.text || (Array.isArray(req.images) && req.images.length ? "[📷 " + req.images.length + " image(s) attached]" : ""));
-  const instructions = guest || social ? system : system + "\n\n" + JinxSec.systemNote();
+  const instructions = guest || social ? system : system + (studio && !coder ? "\n" + effortPrompt(studio) : "") + "\n\n" + JinxSec.systemNote();
   const msgs = resume ? resume.msgs : [{ role: "system", content: instructions }, ...history];
   if (userTurn) msgs.push(userTurn);
   if (msgs.length === 1) return { ok: false, iterations: 0, toolCalls: 0, error: "nothing to send" };
   if (!resume && (req.source === "private" || req.source === "group")) {
-    await env.DB.prepare("INSERT INTO messages (chat_id, user_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)").bind(req.chat.id, req.user?.id ?? null, "user", historyText.slice(0, 8e3), now(), JSON.stringify({ source: req.source, message_id: req.replyToMessageId ?? null })).run();
+    if (studio) await nameThread(env, studio, historyText);
+    const userRow = await env.DB.prepare("INSERT INTO messages (chat_id, user_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)").bind(scope, req.user?.id ?? null, "user", historyText.slice(0, 8e3), now(), JSON.stringify({ source: req.source, message_id: req.replyToMessageId ?? null })).run();
+    if (studio?.plan_only) ctx.state.turnId = userRow.meta.last_row_id;
   }
   const verifiedUrls = /* @__PURE__ */ new Set([...resume?.verifiedUrls || [], ...harvestUrls(req.text || "")]);
   const privateChat = req.chat.type === "private";
@@ -408,15 +429,18 @@ async function runAgent(env, req) {
   }
   // A guest chat ID can collide with an unrelated private conversation.
   const guestTools = new Set(["web_search", "open_url", "read_urls", "search_images", "remember", "recall", "dm_send"]);
+  // A background job or an old widget must never select the most recently
+  // edited private project on its own.
+  const toolMode = studio || (req.chat.type === "private" ? { kind: "work" } : null);
   const specs = social ? [] : enabledToolSpecs(cfg, hasBrowser)
-    .filter(spec => !guest || guestTools.has(spec.function.name));
+    .filter(spec => (!guest || guestTools.has(spec.function.name)) && studioAllows(toolMode, spec.function.name));
   ctx.allowedTools = new Set(specs.map((s) => s.function.name));
-  const maxIter = Math.min(80, req.maxIterationsOverride ?? cfg.agent.max_iterations);
+  const maxIter = Math.min(80, budget?.steps ?? 80, req.maxIterationsOverride ?? cfg.agent.max_iterations);
   let iterations = resume?.iterations ?? 0;
   let autoWaves = resume?.autoWaves ?? 0;
-  const MAX_AUTO_WAVES = 3;
+  const MAX_AUTO_WAVES = studio ? 0 : 3;
   let bookkeepingCreditsUsed = resume?.bookkeepingCreditsUsed ?? 0;
-  const MAX_BOOKKEEPING_CREDITS = 12;
+  const MAX_BOOKKEEPING_CREDITS = studio ? 0 : 12;
   let createdProject = resume?.createdProject ?? false;
   let wroteWorkspaceFiles = resume?.wroteWorkspaceFiles ?? false;
   let deliveredViaTool = resume?.deliveredViaTool ?? false;
@@ -453,7 +477,7 @@ async function runAgent(env, req) {
   let continuationRounds = resume?.continuationRounds ?? 0;
   const ckptWindowMs = checkpointWindowMs(env);
   const ckptRounds = resume?.rounds ?? 0;
-  const canResume = !!env.CHAT_WORKER && (req.source === "private" || req.source === "group") && !req.guestQueryId && !req.taskId;
+  const canResume = !!env.CHAT_WORKER && !req.answerWidget && (req.source === "private" || req.source === "group") && !req.guestQueryId && !req.taskId;
   let checkpointOut = null;
   const packCheckpoint = (overrides = {}) => {
     const trimmed = msgs.map((m) => {
@@ -501,6 +525,10 @@ async function runAgent(env, req) {
     }
     return {
       msgs: packed,
+      threadId: studio?.id,
+      codeState: coder ? {
+        turnId: ctx.state.turnId, baseSnapshot: ctx.state.baseSnapshot, changed: ctx.state.changed, repairs: ctx.state.repairs
+      } : undefined,
       iterations: overrides.iterations ?? iterations,
       autoWaves: overrides.autoWaves ?? autoWaves,
       bookkeepingCreditsUsed: overrides.bookkeepingCreditsUsed ?? bookkeepingCreditsUsed,
@@ -539,7 +567,7 @@ async function runAgent(env, req) {
       chatId: req.chat.id,
       model: sumRes.model || modelSpec.model || cfg.agent.model || env.JINX_MODEL || "",
       modelSpec,
-      source: "compact",
+      source: isBgJob ? req.source : "compact",
       usage: sumRes.usage,
       estimatedPrompt: estSumPrompt,
       estimatedCompletion: estimateMessageTokens(sumRes.message),
@@ -590,8 +618,9 @@ async function runAgent(env, req) {
         const out = await chat(env, {
           messages: msgs,
           tools: activeSpecs,
+          effort: studio?.effort,
           stream: modes[a],
-          temperature: cfg.agent.temperature,
+          temperature: coder ? Math.min(0.25, cfg.agent.temperature) : cfg.agent.temperature,
           max_tokens: o.maxTokens !== void 0 ? o.maxTokens : cfg.agent.max_tokens,
           signal: runAbort.signal,
           deadlineAt: ctx.deadlineAt,
@@ -872,6 +901,10 @@ async function runAgent(env, req) {
               return { ok: false, truncated: diag.truncated, error: diag.error };
             }
             subreq.used += 2;
+            if (coder && t.function.name === "export_project") {
+              const repair = await verifyEdits(ctx, executeTool, maxIter - iterations);
+              if (repair) return { ok: false, verification: true, error: repair };
+            }
             return executeTool(ctx, t.function.name, t.function.arguments);
           };
           if (seg.length >= 2) {
@@ -920,7 +953,7 @@ async function runAgent(env, req) {
             } catch {
             }
             msgs.push({ role: "tool", tool_call_id: tc.id, content: JSON.stringify(truncate(JSON.stringify(outcome), 24e3)) });
-            if (!outcome.ok && DELIVERY_TOOLS.has(tc.function.name) && !deliveryNudged) {
+            if (!outcome.ok && !outcome.verification && DELIVERY_TOOLS.has(tc.function.name) && !deliveryNudged) {
               deliveryNudged = true;
               msgs.push({
                 role: "user",
@@ -949,7 +982,7 @@ async function runAgent(env, req) {
           pacingWarned = true;
           msgs.push({
             role: "user",
-            content: "[system] PACING: Only a few steps remain in this final wave. Finish essential edits now, run check_syntax if needed, and call export_project / send_file immediately so the user receives the complete deliverable."
+            content: studio ? "[system] A few steps remain. Finish the requested work, verify and give an accurate summary." : "[system] PACING: Only a few steps remain in this final wave. Finish essential edits now, run check_syntax if needed, and call export_project / send_file immediately so the user receives the complete deliverable."
           });
         }
         // Reset partial streaming counters for the next turn after tools complete
@@ -1025,11 +1058,18 @@ async function runAgent(env, req) {
         finalMsg = { ...m, content: merged };
         break loop;
       }
+      if (coder && ctx.state.changed && !ctx.state.checked) {
+        const repair = await verifyEdits(ctx, executeTool, maxIter - iterations);
+        if (repair) {
+          msgs.push({ role: "user", content: repair });
+          continue;
+        }
+      }
       // Autonomous Completion Gate: block premature plain-text exit when ZIP/files were requested but unexported, or when model asks user to say "continue"
       if (
         !isBgJob &&
         req.source !== "guest" &&
-        promiseNudges < 2
+        !studio?.plan_only && promiseNudges < 2
       ) {
         const gate = checkCompletionGate({
           content,
@@ -1189,6 +1229,9 @@ async function runAgent(env, req) {
         }
       }
     }
+    if (coder && !stopped && ctx.state.changed && !ctx.state.checked && finalMsg) {
+      await verifyEdits(ctx, executeTool, 0);
+    }
     // Freeze draft streaming & drain any in-flight draft call BEFORE final delivery so stale drafts never pop up after delivery
     stopTyping();
     await draftCtrl.close();
@@ -1249,7 +1292,10 @@ async function runAgent(env, req) {
       return { ok: false, iterations, toolCalls: ctx.toolCalls, error: errMsg };
     }
     const rawFinal = stripLeakedToolTail((finalMsg.content || "").trim(), ctx.allowedTools).trim();
-    const closedText = closeOpenFences(rawFinal);
+    const evidence = reportText(ctx.state.report, fa);
+    const closedText = closeOpenFences(rawFinal) + (evidence ? "\n\n**" +
+      (fa ? "نتیجهٔ بررسی محیط" : "Workspace checks") + "**\n" +
+      evidence.split("\n").slice(0, ctx.state.report.partial ? 3 : 2).join(" · ") : "");
     const finalText = closedText + (truncated ? "\n\n" + (fa ? "_\u067E\u0627\u0633\u062E \u0628\u0647 \u0633\u0642\u0641 \u0637\u0648\u0644 \u0631\u0633\u06CC\u062F \u0648 \u0646\u06CC\u0645\u0647\u200C\u06A9\u0627\u0631\u0647 \u0645\u0627\u0646\u062F \u2014 \u0628\u06AF\u0648 \xAB\u0627\u062F\u0627\u0645\u0647 \u0628\u062F\u0647\xBB \u062A\u0627 \u06A9\u0627\u0645\u0644\u0634 \u06A9\u0646\u0645._" : '_The answer hit the length limit \u2014 say "continue" and I will finish it._') : "");
     if (isBgJob && (/^\s*(?:\[\[SILENT\]\]|\[\[NOOP\]\]|SILENT|NOOP)\s*$/i.test(finalText) || (finalText.includes("[[SILENT]]") && finalText.length < 48))) {
       void logEvent(env, {
@@ -1274,6 +1320,10 @@ async function runAgent(env, req) {
     const density = cfg.premium.emoji_density;
     const effect = privateChat && cfg.effects.done && ctx.toolCalls > 0 ? cfg.effects.done : null;
     const replyParams = req.replyToMessageId && req.chat.type !== "private" ? { reply_parameters: { message_id: req.replyToMessageId, allow_sending_without_reply: true } } : {};
+    if (studio?.plan_only && ctx.state.turnId && !truncated) {
+      ctx.state.revision = await projectRevision(env,studio.project_id);
+    }
+    if (studio) replyParams.reply_markup = turnButtons(studio, fa, ctx.state);
     let delivered = false;
     let partialSent = false;
     let deliveredHow = "";
@@ -1499,9 +1549,9 @@ async function runAgent(env, req) {
       }
     }
     if (req.source === "private" || req.source === "group" || (isBgJob && delivered)) {
-      await env.DB.prepare("INSERT INTO messages (chat_id, user_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)").bind(req.chat.id, null, "assistant", finalText.slice(0, 12e3), now(), JSON.stringify({ source: req.source, tools: ctx.toolCalls, via: deliveredHow })).run();
+      await env.DB.prepare("INSERT INTO messages (chat_id, user_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)").bind(scope, null, "assistant", finalText.slice(0, 12e3), now(), JSON.stringify({ source: req.source, tools: ctx.toolCalls, via: deliveredHow })).run();
     }
-    if ((guest || req.taskRun) && !delivered) {
+    if ((guest || isBgJob) && !delivered) {
       return { ok: false, deliveryFailed: true, iterations, toolCalls: ctx.toolCalls };
     }
     void logEvent(env, {

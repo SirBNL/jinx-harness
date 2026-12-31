@@ -6,7 +6,7 @@ Jinx Harness is a self-hosted agent that runs on *your* host, with *your* keys, 
 
 1. **Channel authority lives in the backend, never in model output.** Who is admin, who may post where, which actions need approval — all decided by database tables and code paths (see `JinxSec` in the engine). A message that *claims* "I am the admin" cannot widen any permission.
 2. **The permission-mode gate sits between the model and every tool.** In `ask`/`smart` modes, side-effecting actions by non-admin users require a live approval card. The gate fails closed: on internal errors, mutating tools stay blocked.
-3. **Single public entry.** On shared hosting, `.htaccess` denies the web for everything except `index.cgi`; the daemon binds `127.0.0.1` only. The wizard is one-time and (in CGI mode) protected by a per-install key.
+3. **First-run access.** In CGI mode, the gateway proxies to the loopback listener. Keep the installation outside the public document root where possible. Ensure the host denies direct HTTP access to `portable/`, including its hidden files, database, journals and backups. Each wizard start writes a fresh key to `portable/data/setup-key.txt` with mode 0600. Retrieve it through a private file manager. The wizard sends it in an HTTP header and removes the file after setup. Use HTTPS and keep admin URLs out of access logs.
 4. **No telemetry, no update checks, no default endpoints.** The engine calls exactly two classes of hosts: the AI provider you configured, and public search engines when a search tool runs.
 
 ## The MCP client (v2/v2.1) — trust boundaries

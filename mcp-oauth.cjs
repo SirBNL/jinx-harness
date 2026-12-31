@@ -42,8 +42,13 @@ function readJson(file, dflt) {
 function writeJson(file, obj) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(obj, null, 2));
-    try { fs.chmodSync(file, 0o600); } catch { /* shared hosts */ }
+    const temp = file + '.' + crypto.randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(temp, JSON.stringify(obj, null, 2), { flag: 'wx', mode: 0o600 });
+      fs.renameSync(temp, file);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
     return true;
   } catch (e) { log('cannot write ' + path.basename(file) + ': ' + clip(e && e.message, 120)); return false; }
 }
@@ -57,15 +62,14 @@ function cleanPending() {
 function savePending(flow) {
   const list = cleanPending().filter((f) => f.serverUrl !== flow.serverUrl);
   list.push(flow);
-  writeJson(PENDING_FILE, list);
+  return writeJson(PENDING_FILE, list);
 }
 function popPending(state) {
   const list = cleanPending();
   const i = list.findIndex((f) => f.state === String(state || ''));
   if (i < 0) return null;
   const [flow] = list.splice(i, 1);
-  writeJson(PENDING_FILE, list);
-  return flow;
+  return writeJson(PENDING_FILE, list) ? flow : null;
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
@@ -212,7 +216,7 @@ async function start(serverUrl, opts = {}) {
   if (scopes) u.searchParams.set('scope', scopes);
   if (disc.resource) u.searchParams.set('resource', disc.resource);
 
-  savePending({
+  const saved = savePending({
     state, serverUrl, name: name || new URL(serverUrl).hostname,
     verifier, clientId, clientSecret, dcr,
     authEndpoint, tokenEndpoint, redirectUri: ru,
@@ -220,7 +224,8 @@ async function start(serverUrl, opts = {}) {
     createdAt: Date.now(),
   });
 
-  log('flow started: ' + (name || serverUrl) + ' → ' + clip(u.toString(), 100));
+  if (!saved) return { error: 'Cannot save the pending OAuth request.' };
+  log('flow started for ' + (name || new URL(serverUrl).hostname));
   return {
     authorizeUrl: u.toString(),
     expiresInMin: Math.round(FLOW_TTL_MS / 60_000),
@@ -261,18 +266,10 @@ function saveToken(serverUrl, flow, tok) {
     serverName: flow.name || undefined,
     obtainedAt: Date.now(),
   };
-  writeJson(TOKENS_FILE, all);
-  log('token saved for ' + (flow.name || serverUrl));
-  // hot-connect through the bridge (lazy require — no cycle at load time).
-  // Fire-and-forget here; completeWithState() awaits its own deterministic
-  // connectNow so the model sees the final tool count in the tool result.
-  try {
-    const bridge = require('./mcp-bridge.cjs');
-    if (typeof bridge.connectNow === 'function') {
-      bridge.connectNow(serverUrl, { name: flow.name }).catch((e) =>
-        log('hot-connect failed: ' + clip(e && e.message, 140)));
-    }
-  } catch { /* bridge not loaded — tools sync on next refresh */ }
+  if (!writeJson(TOKENS_FILE, all)) throw new Error('Cannot save OAuth tokens');
+  // Only completeWithState opens an MCP session. A second handshake can
+  // invalidate the first during tools/list, especially on single-session servers.
+  log('token saved for ' + (flow.name || new URL(serverUrl).hostname));
 }
 
 /** Exchange + save; used by both the HTTP callback and manual paste. */
@@ -287,9 +284,12 @@ async function completeWithState(state, code) {
       const bridge = require('./mcp-bridge.cjs');
       if (typeof bridge.connectNow === 'function') {
         const c = await bridge.connectNow(flow.serverUrl, { name: flow.name });
-        tools = c && c.ok ? c.tools : null;
+        if (!c?.ok) return { ok: false, error: 'ورود انجام شد اما ابزارها بارگیری نشدند. دوباره mcp_refresh را اجرا کن.' };
+        tools = c.tools;
       }
-    } catch { /* bridge absent — fine */ }
+    } catch {
+      return { ok: false, error: 'ورود انجام شد اما اتصال به سرور MCP کامل نشد.' };
+    }
     return { ok: true, server: flow.name || flow.serverUrl, url: flow.serverUrl, tools };
   } catch (e) {
     return { ok: false, error: 'تبدیل کد به توکن ناموفق بود — ' + clip(e && e.message, 200) };
@@ -315,6 +315,7 @@ function parseManual(text) {
 }
 
 // ── auth for outgoing MCP requests (with refresh) ──────────────────────────
+const refreshes = new Map();
 async function authHeaderFor(serverUrl, opts = {}) {
   const all = readJson(TOKENS_FILE, {});
   const t = all[serverUrl];
@@ -322,11 +323,21 @@ async function authHeaderFor(serverUrl, opts = {}) {
   const expiring = t.expiresAt && t.expiresAt - 60_000 < Date.now();
   if (!expiring && !opts.force) return (t.tokenType || 'Bearer') + ' ' + t.accessToken;
   if (!t.refreshToken) return (t.tokenType || 'Bearer') + ' ' + t.accessToken; // let it fail naturally
+  if (refreshes.has(serverUrl)) return refreshes.get(serverUrl);
+  const request = refreshToken(serverUrl, t).finally(() => refreshes.delete(serverUrl));
+  refreshes.set(serverUrl, request);
+  return request;
+}
+
+async function refreshToken(serverUrl, t) {
   try {
     const body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: t.refreshToken, client_id: t.clientId });
     if (t.clientSecret) body.set('client_secret', t.clientSecret);
     const tok = await fetchJson(t.tokenEndpoint, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
     if (!tok.access_token) throw new Error('no access_token in refresh response');
+    // Some issuers return only a replacement access token.
+    if (!tok.refresh_token) tok.refresh_token = t.refreshToken;
+    if (!tok.token_type) tok.token_type = t.tokenType;
     saveToken(serverUrl, { name: t.serverName, clientId: t.clientId, clientSecret: t.clientSecret, tokenEndpoint: t.tokenEndpoint, scopes: t.scope }, tok);
     return (tok.token_type || 'Bearer') + ' ' + tok.access_token;
   } catch (e) {
@@ -355,6 +366,11 @@ function page(title, body, ok) {
 
 async function http(env, req, res, u, p) {
   if (p === '/oauth/mcp/status') {
+    if (!env.WEBHOOK_SECRET || req.headers?.authorization !== 'Bearer ' + env.WEBHOOK_SECRET) {
+      res.statusCode = 403;
+      res.end('forbidden');
+      return;
+    }
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify({ pending: cleanPending().map((f) => ({ name: f.name, url: f.serverUrl, startedAt: f.createdAt, expiresInMin: Math.max(0, Math.round((f.createdAt + FLOW_TTL_MS - Date.now()) / 60_000)) })), tokens: tokenStatus() }));

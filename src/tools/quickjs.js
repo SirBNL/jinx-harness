@@ -1,6 +1,5 @@
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/tools/quickjs.js
 
-import quickjs_default from "./quickjs.wasm";
 import { newQuickJSWASMModuleFromVariant, newVariant, src_default } from "../vendor/quickjs-emscripten.js";
 
 let wasmLoader;
@@ -100,11 +99,9 @@ ${code}
   }
 }
 var cloudflareVariant = newVariant(src_default, {
-  // Hand the natively-imported WebAssembly.Module straight to Emscripten;
-  // fetching wasm from URLs does not work inside Cloudflare Workers.
-  // (In Node unit tests, tests/quickjs.test.mjs injects a compiled module via
-  // setQuickJsModuleForTests() — bundlers turn the .wasm import into a path.)
-  wasmModule: () => Promise.resolve(testModuleOverride ?? wasmLoader?.() ?? quickjs_default)
+  // The portable entry loads the bundled WASM. Source-level tests inject
+  // a compiled module so importing commands never instantiates WASM.
+  wasmModule: () => Promise.resolve(testModuleOverride ?? wasmLoader?.())
 });
 var testModuleOverride = null;
 var modulePromise = null;

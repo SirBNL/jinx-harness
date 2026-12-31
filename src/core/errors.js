@@ -3,7 +3,7 @@
 
 const SECRET_PATTERNS = [
   // Telegram Bot Token: 123456789:AAH... (including /bot123456789:AAH... URLs)
-  { re: /(bot)?(\d{7,12}:[A-Za-z0-9_-]{20,64})\b/g, mask: (_m, prefix, tok) => (prefix || "") + tok.slice(0, 6) + ":***[REDACTED]" },
+  { re: /(bot)?(\d{5,12}:[A-Za-z0-9_-]{20,64})(?![A-Za-z0-9_-])/g, mask: (_m, prefix, tok) => (prefix || "") + tok.slice(0, 6) + ":***[REDACTED]" },
   // OpenAI / Anthropic / OpenRouter / DeepSeek / Groq style keys
   { re: /\b(sk-[A-Za-z0-9_-]{16,})\b/g, mask: (m) => m.slice(0, 6) + "…[REDACTED]" },
   { re: /\b(gsk_[A-Za-z0-9_-]{16,})\b/g, mask: () => "gsk_…[REDACTED]" },
@@ -12,7 +12,7 @@ const SECRET_PATTERNS = [
   // Authorization Bearer headers
   { re: /(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, mask: (_m, p1) => p1 + "[REDACTED]" },
   // Common query param tokens (?t=..., &api_key=..., &token=...)
-  { re: /([?&](?:t|token|api_key|key|secret)=)([^&\s]{8,})/gi, mask: (_m, p1) => p1 + "[REDACTED]" }
+  { re: /([?&](?:t|k|token|api_key|key|secret|access_token|refresh_token|code|state)=)([^&\s]+)/gi, mask: (_m, p1) => p1 + "[REDACTED]" }
 ];
 
 function redactSecrets(input) {
@@ -25,7 +25,8 @@ function redactSecrets(input) {
 }
 
 function redactObject(obj, depth = 0) {
-  if (depth > 6 || obj == null) return obj;
+  if (obj == null) return obj;
+  if (depth > 6) return "[TRUNCATED]";
   if (typeof obj === "string") return redactSecrets(obj);
   if (typeof obj !== "object") return obj;
   if (Array.isArray(obj)) return obj.map((v) => redactObject(v, depth + 1));

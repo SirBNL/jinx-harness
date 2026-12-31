@@ -1,5 +1,6 @@
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/tools/index.js
 
+import { beforeWrite, recordCodeResult, studioAllows, WRITES } from "../ai/studio.js";
 import { diagnoseToolArgsError } from "../ai/guard.js";
 import { __JINX_V9__ } from "../core/cortex-v9.js";
 import { hitToolBudget } from "../lib/users.js";
@@ -22,12 +23,15 @@ import { webTools } from "./web.js";
 import { workspaceTools } from "./workspace.js";
 
 function enabledToolSpecs(cfg, hasBrowser) {
-  return ALL_TOOLS.filter((t) => cfg.tools[t.meta.group] !== false).filter((t) => t.meta.group !== "browser" || hasBrowser).map((t) => t.meta.spec);
+  return ALL_TOOLS.filter(({meta}) => cfg.tools[meta.group] !== false)
+    .filter(({meta}) => meta.group !== "browser" || hasBrowser)
+    .filter(({meta}) => cfg.tools.run_js !== false || !["run_tests", "run_project"].includes(meta.name))
+    .map(({meta}) => meta.spec);
 }
 async function executeTool(ctx, name, argsJson) {
   const item = BY_NAME.get(name);
   if (!item) return { ok: false, error: `Unknown tool: ${name}` };
-  if (ctx.allowedTools && !ctx.allowedTools.has(name)) {
+  if (!studioAllows(ctx.studio, name, ctx.isSubagent) || (ctx.allowedTools && !ctx.allowedTools.has(name))) {
     return {
       ok: false,
       error: `Tool "${name}" is not available in this context` + (SUBAGENT_FORBIDDEN.has(name) ? " (sub-agents cannot deliver, schedule, plan or spawn)" : " (disabled by the bot owner)") + ". Continue with the tools you have."
@@ -49,7 +53,9 @@ async function executeTool(ctx, name, argsJson) {
   ctx.toolCalls++;
   try { ctx.onStatus?.(__JINX_V9__.toolStatusLine(name, args)); } catch {}
   try {
+    if (WRITES.has(name)) await beforeWrite(ctx);
     const result = await item.handler(ctx, args);
+    recordCodeResult(ctx, name, args, result);
     if (result && typeof result === "object" && "error" in result) {
       return { ok: false, error: String(result.error) };
     }

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Add persistent `/run` projects in private Coder chats. A single background worker coordinates role-specific agents, batches QuickJS tests and saves guarded progress, reports and token reservations in SQLite. Migration 0011 tracks file revisions. See [shared-hosting guidance](docs/PROJECT-RUNS-FA.md).
+
+- Add private Work and Coder spaces with persistent chats, localized inline navigation, per-chat effort, scoped history and import of existing private projects.
+- Add read-only planning, one-tap implementation, bounded source import, pre-edit snapshots, diff and confirmed restore, QuickJS checks and a bounded repair loop. See the [Persian user guide](docs/STUDIO-FA.md).
+
+- Require a one-time file key for the setup wizard and a unique `WEBHOOK_SECRET` for configured installations. Install the whole tree including `portable/config.cjs`. See [upgrade instructions](README.md#quick-start).
+- Preserve webhooks through the CGI gateway. Confirm Telegram updates after queue acceptance and persist the sql.js snapshot before acknowledgement. Route widget queries and let cancellation reach a running turn.
+- Scope watcher and mission controls to their owner and chat. Create webhook watchers in private chat. Respect access changes, pending digest pages, independent token budgets and concurrent settings updates.
+- Open one MCP session after OAuth login, share concurrent renewals, preserve refresh tokens when the issuer omits a replacement and require panel authorization for the MCP status route.
+- Rotate available provider keys, honor cooldowns and handle JSON responses to streaming requests. Report incomplete streams and failed provider checks.
+- Prevent competing boots from opening the same installation. Keep the last working backup and bundle if replacement fails. Record interrupted autonomous events as failed without automatically repeating tool calls.
+- Add offline coverage for setup, CGI, webhook registration, restart, delivery, scheduling and provider failures. `npm test` also verifies that the committed bundle matches its source.
+
+## v2.6.1 — Guest delivery and media requests
+
 - Remove hidden model attribution instructions and rewrites of user messages, tool data and provider responses. Return localized feedback for provider content filters without retrying, rotating keys, forwarding the request to another provider or alerting the admin with the raw response.
 - Separate guest queues and tool access from private chats. Keep guest replies on `answerGuestQuery`, enforce guest memory expiry and deduplicate facts.
 - Add requester-bound, expiring private confirmations and a Start link for unreachable DMs. Protect approvals and media results against duplicate delivery.

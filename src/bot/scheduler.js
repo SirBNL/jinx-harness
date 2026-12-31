@@ -78,10 +78,9 @@ async function execute(env, task, payload, cfg, run, agentRunner) {
   const user = task.user_id ? { id: task.user_id } : null;
   const chat = { id: task.chat_id, type: task.chat_id > 0 ? "private" : "supergroup" };
   const gate = await evaluateAccess(env, {
-    user, chat, cfg, admin, checkTokenBudget: task.type === "job"
+    user, chat, cfg, admin
   });
-  const capped = gate.code === "TOKEN_BUDGET" ||
-    (gate.allowed && task.type === "job" && !(await checkBackgroundTokenBudget(env, task.user_id)).ok);
+  const capped = gate.allowed && task.type === "job" && !(await checkBackgroundTokenBudget(env, task.user_id)).ok;
   if (capped || gate.code === "MAINTENANCE") {
     // No work has started. A budget/maintenance deferral costs no attempts.
     const delay = capped ? 3600 : 120;

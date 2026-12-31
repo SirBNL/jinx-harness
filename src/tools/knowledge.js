@@ -10,7 +10,7 @@ import {
 } from "../lib/knowledge.js";
 
 function ownerOf(ctx, requestedScope) {
-  const chatId = ctx.chat?.id ?? 0;
+  const chatId = ctx.studio?.scope ?? ctx.chat?.id ?? 0;
   const userId = ctx.user?.id ?? null;
   const scope = requestedScope === "user" && ctx.chat?.type !== "private" && userId ? "user" : "chat";
   return { chatId, userId, scope };

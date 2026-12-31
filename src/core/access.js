@@ -1,26 +1,13 @@
 // Jinx Harness v2.3 — Centralized Access Control, Rate-Limit & Token-Budget Policy Engine
 // Eliminates duplicated security/quota gates across message, button, and widget handlers.
 
-import { fmtExact, fmtTok } from "../lib/tokens.js";
+import { fmtExact, fmtTok, tokensUsedToday } from "../lib/tokens.js";
 import { hitMessageQuota } from "../lib/users.js";
-import { now } from "../lib/util.js";
 
 async function checkDailyTokenBudget(env, userId, limit, admin) {
   if (admin || !limit || limit <= 0) return { ok: true, used: 0, limit: 0 };
-  const since = now() - 86400;
-  try {
-    const row = await env.DB.prepare(
-      "SELECT COALESCE(SUM(total_tokens), 0) AS total FROM token_usage WHERE user_id = ? AND ts >= ?"
-    ).bind(userId, since).first();
-    const used = Number(row?.total) || 0;
-    if (used >= limit) {
-      return { ok: false, used, limit };
-    }
-    return { ok: true, used, limit };
-  } catch {
-    // Table not migrated yet or query failed — fail open so bot keeps working
-    return { ok: true, used: 0, limit };
-  }
+  const used = await tokensUsedToday(env, userId, false);
+  return { ok: used < limit, used, limit };
 }
 
 /**
@@ -45,8 +32,7 @@ async function evaluateAccess(env, {
   // 1. User ban check
   const userRow = await env.DB.prepare("SELECT status FROM users WHERE user_id = ?")
     .bind(user.id)
-    .first()
-    .catch(() => null);
+    .first();
   if (userRow?.status === "banned") {
     return { allowed: false, code: "BANNED", silent: true };
   }

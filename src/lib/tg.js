@@ -9,7 +9,8 @@ async function callRaw(env, method, payload) {
   const res = await fetch(`${apiBase(env)}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(45000)
   });
   const json = await res.json().catch(() => ({}));
   if (!json?.ok) {
@@ -44,7 +45,7 @@ async function tgUpload(env, method, params, file) {
     new Blob([file.data], { type: file.mime || "application/octet-stream" }),
     file.name
   );
-  const res = await fetch(`${apiBase(env)}/${method}`, { method: "POST", body: form });
+  const res = await fetch(`${apiBase(env)}/${method}`, { method: "POST", body: form, signal: AbortSignal.timeout(120000) });
   const json = await res.json().catch(() => ({}));
   if (!json?.ok) throw new TgError(json?.description ?? `HTTP ${res.status}`, json?.error_code ?? res.status, json?.parameters?.retry_after);
   return json.result;

@@ -515,9 +515,10 @@ async function check(name, fn) {
     const appPort = 19800 + Math.floor(Math.random() * 900);
 
     const child = spawn(process.execPath, [path.join(ROOT, 'dist', 'portable.cjs')], {
-      cwd: ROOT,
+      cwd: tmpDir,
       env: {
-        ...process.env,
+        PATH: process.env.PATH,
+        JINX_MCP_OFF: '1',
         BOT_TOKEN: '123456:MOCK_TOKEN',
         JINX_API_KEY: 'sk-mock-key',
         JINX_BASE_URL: `http://127.0.0.1:${tgPort}`,
@@ -559,6 +560,8 @@ async function check(name, fn) {
 
       // 2. Seed a webhook watcher directly into the live SQLite DB and test POST /hooks/:id
       const liveDb = new DatabaseSync(dbFile);
+      // The bot may still be consuming the accepted webhook on its own connection.
+      liveDb.exec('PRAGMA busy_timeout = 5000');
       const postUpdate = body => fetch(base + '/webhook', {
         method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret }, body
       });

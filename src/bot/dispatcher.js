@@ -1,3 +1,5 @@
+import { currentThread, isPrivate, setPending } from "../lib/studio.js";
+import { studioCallback, studioInput } from "./studio.js";
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/bot/dispatcher.js
 
 import { confirmPrivate, resumePrivate, tryMedia } from "./handoff.js";
@@ -5,11 +7,13 @@ import { handleMediaReply } from "./media.js";
 import { evaluateAccess } from "../core/access.js";
 import { __JINX_V9__ } from "../core/cortex-v9.js";
 import { getUserPrefs, resolveUserLang } from "../core/prefs.js";
-import { userAuthorityOver } from "../lib/channels.js";
+import { botIdentity, userAuthorityOver } from "../lib/channels.js";
 import { premiumize } from "../lib/format.js";
 import { errText, logEvent, notifyAdmin } from "../lib/log.js";
 import { getSnapshot, isAdmin, setCancellation } from "../lib/settings.js";
-import { sendMessage } from "../lib/tg.js";
+import { widgetChat } from "../lib/serialize.js";
+import { answerWidgetQuery, sendMessage } from "../lib/tg.js";
+import { escHtml } from "../lib/util.js";
 import { harvest, upsertChat, upsertUser } from "../lib/users.js";
 import { JinxSec } from "../security/jinx-sec.js";
 
@@ -43,8 +47,23 @@ async function handleUpdate(env, update, resume) {
       const { handleAdminCallback: handleAdminCallback2 } = await import("./admin.js");
       const { handleUserCallback: handleUserCallback2 } = await import("./commands.js");
       const data = update.callback_query.data || "";
+      const studioAction = data.startsWith("st:");
+      if (studioAction) {
+        const { answerCallback } = await import("../lib/tg.js");
+        await answerCallback(env, update.callback_query.id).catch(() => {});
+      }
       let cbRes = void 0;
       try {
+        if (studioAction || data.startsWith("u:") || data.startsWith("s:")) {
+          const { from: user, message } = update.callback_query;
+          const chat = message?.chat;
+          if (!chat || !user?.id) return;
+          const { config: cfg, admin_id } = await getSnapshot(env);
+          if (chat.type !== "private" && cfg.group_mode === "off") return;
+          const gate = await evaluateAccess(env, { user, chat, cfg, admin: admin_id === user.id });
+          if (!gate.allowed) return;
+        }
+        if (studioAction) return await studioCallback(env, update.callback_query);
         if (data.startsWith("a:")) await handleAdminCallback2(env, update.callback_query);
         else if (data.startsWith("u:")) await handleUserCallback2(env, update.callback_query);
         else if (data.startsWith("s:")) await onSetupCallback(env, update.callback_query);
@@ -53,7 +72,7 @@ async function handleUpdate(env, update, resume) {
       } finally {
         try {
           const { answerCallback: answerCallback2 } = await import("../lib/tg.js");
-          await answerCallback2(env, update.callback_query.id);
+          if (!studioAction) await answerCallback2(env, update.callback_query.id);
         } catch {
         }
       }
@@ -63,11 +82,8 @@ async function handleUpdate(env, update, resume) {
       await onMyChatMember(env, update.my_chat_member);
       return;
     }
-    if (update.widget_query) {
-      return await onWidgetQuery(env, update.widget_query);
-    }
-    if (update.shared_widget_query) {
-      return await onSharedWidgetQuery(env, update.shared_widget_query);
+    if (update.widget_query || update.shared_widget_query) {
+      return await onWidgetQuery(env, update);
     }
     if (update.guest_message) {
       const { handleGuest: handleGuest2 } = await import("./guest.js");
@@ -132,7 +148,18 @@ async function onAiButton(env, cb) {
     }
     return;
   }
-  const data = (cb.data || "").slice(0, 64);
+  const scoped = /^sq:(\d+):/.exec(cb.data);
+  if (scoped) {
+    if (!isPrivate(chat2,from)) return;
+    if (String((await currentThread(env,from.id)).id) !== scoped[1]) {
+      return studioCallback(env,{...cb,data:"st:" + scoped[1] + ":home"});
+    }
+  } else if (isPrivate(chat2,from) && !(await currentThread(env,from.id)).legacy) {
+    // Buttons predating the workspace migration belong to the first Work chat.
+    return sendMessage(env,chat2.id, (from.language_code || cfg.lang.default).startsWith("fa")
+      ? "این دکمه مربوط به گفتگوی دیگری است. /chats" : "This button belongs to another chat. /chats");
+  }
+  const data = (cb.data || "").slice(scoped?.[0].length || 0, 64);
   const label = pressedButtonText(cb);
   void logEvent(env, { type: "ai_button", actor: from.id, detail: { chat: chat2.id, data, ...label ? { label } : {} } });
   const { runAgent: runAgent2 } = await import("../ai/agent.js");
@@ -144,83 +171,64 @@ async function onAiButton(env, cb) {
     replyToMessageId: chat2.type !== "private" ? cb.message.message_id : void 0
   });
 }
-async function onWidgetQuery(env, wq) {
-  if (!wq?.from || wq.from.is_bot) return;
-  const chat2 = wq.chat ?? wq.message?.chat ?? null;
-  if (!chat2) {
-    return onSharedWidgetQuery(env, wq);
-  }
-  const snap = await getSnapshot(env);
-  const cfg = snap.config;
-  const admin = await isAdmin(env, wq.from.id);
+async function onWidgetQuery(env, update) {
+  const query = update.widget_query ?? update.shared_widget_query;
+  const chat = widgetChat(update);
+  const user = query.from;
+  if (!chat?.id || !query.id || user.is_bot) return;
+  const shared = !update.widget_query || !(query.chat ?? query.message?.chat);
+  const { config: cfg, admin_id } = await getSnapshot(env);
+  if (cfg.tools.telegram === false || (chat.type !== "private" && cfg.group_mode === "off")) return;
   const gate = await evaluateAccess(env, {
-    user: wq.from,
-    chat: chat2,
-    cfg,
-    admin,
-    lang: wq.from.language_code || cfg.lang.default,
-    checkQuota: true,
-    checkTokenBudget: true,
-    silentDeny: true
+    user, chat, cfg, admin: user.id === admin_id, lang: user.language_code || cfg.lang.default,
+    checkQuota: true, checkTokenBudget: true, silentDeny: true
   });
   if (!gate.allowed) {
-    if (!gate.silent && gate.toastText) {
-      try {
-        const { answerWidgetQuery: answerWidgetQuery2 } = await import("../lib/tg.js");
-        await answerWidgetQuery2(env, wq.id, gate.toastText);
-      } catch {}
-    }
+    if (!gate.silent && gate.toastText) await answerWidgetQuery(env, query.id, gate.toastText).catch(() => {});
     return;
   }
+  const data = String(query.data ?? "").slice(0, 64);
+  const messageId = query.message_id ?? query.message?.message_id;
   void logEvent(env, {
-    type: "widget_query",
-    actor: wq.from.id,
-    detail: { chat: chat2.id, data: String(wq.data || "").slice(0, 64), ...wq.widget_id ? { widget_id: wq.widget_id } : {} }
+    type: shared ? "shared_widget_query" : "widget_query", actor: user.id,
+    detail: { ...(!shared && { chat: chat.id }), data, widget_id: query.widget_id }
   });
-  const guard = setTimeout(() => {
-    import("../lib/tg.js").then(({ answerWidgetQuery: answerWidgetQuery2 }) => answerWidgetQuery2(env, wq.id)).catch(() => {
-    });
-  }, 12e3);
+
+  // The tool and the timeout share one response slot. A fast turn without
+  // a tool call can also acknowledge immediately instead of waiting 12s.
+  let answered = false;
+  const answer = async (id, value) => {
+    if (id !== String(query.id) || answered) return false;
+    answered = true;
+    await answerWidgetQuery(env, query.id, value);
+    return true;
+  };
+  const acknowledge = () => answer(String(query.id)).catch(() => {});
+  const guard = setTimeout(acknowledge, 12000);
   guard.unref?.();
-  const { runAgent: runAgent2 } = await import("../ai/agent.js");
-  return await runAgent2(env, {
-    chat: chat2,
-    user: wq.from,
-    text: `[widget] The user tapped an interactive widget in this chat (message ${wq.message_id ?? "?"}${wq.inline_message_id ? `, inline id ${wq.inline_message_id}` : ""}). Request data: "${String(wq.data || "").slice(0, 64)}". Pressed by: ${wq.from.first_name || "user"} (id ${wq.from.id}).
-Answer FAST and FIRST \u2014 call answer_widget(widget_query_id="${wq.id}", data=\u2026) now with a short result for this user (\u22641024 bytes; you have ~12 seconds). The answer text does not change the widget: if its state should change (votes, scores, boards), ALSO call edit_widget_data (chat_id=${chat2.id}, message_id=${wq.message_id ?? "?"}${wq.widget_id ? `, or widget_id="${wq.widget_id}" for the shared object` : ""}) \u2014 and include the new state in the answer so it renders instantly. Keep the final chat reply to one short line. Reply in the user's language.`,
-    source: chat2.type === "private" ? "private" : "group",
-    replyToMessageId: chat2.type !== "private" && wq.message_id ? wq.message_id : void 0
-  });
-}
-async function onSharedWidgetQuery(env, wq) {
-  if (!wq?.from || wq.from.is_bot) return;
-  void logEvent(env, {
-    type: "shared_widget_query",
-    actor: wq.from.id,
-    detail: { data: String(wq.data || "").slice(0, 64), widget_id: String(wqq(wq.widget_id)) }
-  });
-  const guard = setTimeout(() => {
-    import("../lib/tg.js").then(({ answerWidgetQuery: answerWidgetQuery2 }) => answerWidgetQuery2(env, wq.id)).catch(() => {
+  try {
+    const { runAgent } = await import("../ai/agent.js");
+    const target = shared
+      ? `Shared widget ${query.widget_id}. The forward's chat is private. Count events per widget and user. Use edit_widget_data(widget_id="${query.widget_id}", public_data=…) for shared state.`
+      : `Message ${messageId ?? "?"}. Use edit_widget_data(chat_id=${chat.id}, message_id=${messageId ?? "?"}) for updated state.`;
+    return await runAgent(env, {
+      chat, user, answerWidget: answer,
+      text: `[widget] ${target} User ${user.id} tapped the widget. Request data: ${JSON.stringify(data)}.
+Answer FIRST with answer_widget(widget_query_id="${query.id}", data=…) within 12 seconds (1024 bytes max). Then update state if needed. Reply in the user's language in one short line.`,
+      source: chat.type === "private" ? "private" : "group",
+      replyToMessageId: chat.type !== "private" ? messageId : undefined
     });
-  }, 12e3);
-  guard.unref?.();
-  const chat2 = { id: wq.from.id, type: "private", first_name: wq.from.first_name };
-  const { runAgent: runAgent2 } = await import("../ai/agent.js");
-  return await runAgent2(env, {
-    chat: chat2,
-    user: wq.from,
-    text: `[widget] A user tapped a forwarded copy of your SHARED widget (widget_id "${wq.widget_id}"). Request data: "${String(wq.data || "").slice(0, 64)}". Pressed by: ${wq.from.first_name || "user"} (id ${wq.from.id}). You learn NOTHING about where the forward lives (Telegram privacy) \u2014 count events per (widget_id, user).
-Answer FAST and FIRST: answer_widget(widget_query_id="${wq.id}", data=\u2026) (\u22641024 bytes, ~12 seconds), then update the shared state with edit_widget_data(widget_id="${wq.widget_id}", public_data=\u2026) \u2014 it updates every carrier of this widget at once. Keep the final chat reply to one short line. Reply in the user's language.`,
-    source: "private"
-  });
-}
-function wqq(v) {
-  return String(v ?? "");
+  } finally {
+    clearTimeout(guard);
+    await acknowledge();
+  }
 }
 async function onMessage(env, msg) {
   const from = msg.from;
   if (!from) return;
   if (from.is_bot) return handleMediaReply(env, msg);
+  const addressed = msg.text?.trim().match(/^\/\w+@(\w+)(?:\s|$)/);
+  if (addressed && (await botIdentity(env))?.username?.toLowerCase() !== addressed[1].toLowerCase()) return;
   const snap = await getSnapshot(env);
   const cfg = snap.config;
   const admin = await isAdmin(env, from.id);
@@ -234,7 +242,7 @@ async function onMessage(env, msg) {
   }
   if (isNewUser && cfg.notify_admin.new_user && snap.admin_id !== from.id) {
     const uname = from.username ? `@${from.username}` : "\u2014";
-    void notifyAdmin(env, `\u{1F464} \u06A9\u0627\u0631\u0628\u0631 \u062C\u062F\u06CC\u062F: <b>${(from.first_name || "").slice(0, 60)}</b> (${uname}) <code>${from.id}</code>`);
+    void notifyAdmin(env, `\u{1F464} \u06A9\u0627\u0631\u0628\u0631 \u062C\u062F\u06CC\u062F: <b>${escHtml((from.first_name || "").slice(0, 60))}</b> (${uname}) <code>${from.id}</code>`);
   }
   const accessGate = await evaluateAccess(env, {
     user: from,
@@ -266,11 +274,15 @@ async function onMessage(env, msg) {
       if (await tryMedia(env, msg, lang, cfg, admin)) return;
     }
   }
+  if (text === "بایست" && !msg.via_bot) return setCancellation(env, msg.chat.id, 120);
+  const studio = isPrivate(msg.chat,from) ? await currentThread(env,from.id) : null;
   if (text.startsWith("/")) {
+    if (studio?.pending) await setPending(env,studio);
     const { handleCommand: handleCommand2 } = await import("./commands.js");
     await handleCommand2(env, msg, text, admin);
     return;
   }
+  if (studio && await studioInput(env,msg,studio,lang.startsWith("fa"),admin,cfg)) return;
   {
     const { handleUiLabel: handleUiLabel2 } = await import("./commands.js");
     if (await handleUiLabel2(env, msg, text, admin)) return;
@@ -290,7 +302,7 @@ async function onMessage(env, msg) {
       return;
     }
   }
-  const __jxMedia = await __JINX_V9__.collectMedia(env, msg, lang).catch(() => null);
+  const __jxMedia = await __JINX_V9__.collectMedia(env, studio ? { ...msg, studio } : msg, lang).catch(() => null);
   if (__jxMedia && __jxMedia.deferred) return;
   const __jxImgs = (__jxMedia && __jxMedia.images) || [];
   const __jxHead = (__jxMedia && __jxMedia.fileText) || "";
@@ -320,7 +332,7 @@ async function onMessage(env, msg) {
     }
     return;
   }
-  if (msg.chat.type === "private" && msg.chat.id === from.id && await tryMedia(env, msg, lang, cfg, admin)) return;
+  if (studio?.kind === "work" && await tryMedia(env, msg, lang, cfg, admin)) return;
   const { clearCancellation: clearCancellation2 } = await import("../lib/settings.js");
   await clearCancellation2(env, msg.chat.id).catch(() => {
   });
@@ -333,39 +345,26 @@ async function onMessage(env, msg) {
     chat: msg.chat,
     user: from,
     text: usable,
+    lang,
     images: __jxImgs.length ? __jxImgs : void 0,
     source: msg.chat.type === "private" ? "private" : "group",
     replyToMessageId: msg.chat.type === "private" ? void 0 : msg.message_id,
     attachments: (__jxMedia && __jxMedia.attachments) || void 0
   });
-  if (msg.chat.type === "private") {
-    try { void __JINX_V9__.autoExtract(env, msg.chat.id, from.id); } catch {}
+  if (studio?.kind === "work" && !__jxRun?.checkpoint) {
+    try { void __JINX_V9__.autoExtract(env, studio.scope, from.id); } catch {}
   }
   return __jxRun;
 }
 async function mentionedUs(env, msg) {
   const text = (msg.text || "") + " " + (msg.caption || "");
-  const me = await env.DB.prepare("SELECT value FROM settings WHERE key = 'bot_username'").first();
-  let username = "";
-  let botId = 0;
-  if (me?.value) {
-    try {
-      const v = JSON.parse(me.value);
-      username = String(v.username || "").toLowerCase();
-      botId = Number(v.id || 0);
-    } catch {
-    }
-  }
-  if (username && text.toLowerCase().includes("@" + username)) return true;
+  const me = await botIdentity(env);
+  const botId = me?.id;
   if (botId && msg.reply_to_message?.from?.id === botId) return true;
-  for (const e of msg.entities || []) {
-    if (e.type === "mention" && username) {
-      const mentioned = (msg.text || "").slice(e.offset, e.offset + e.length).toLowerCase();
-      if (mentioned.includes(username)) return true;
-    }
-    if (e.type === "text_mention" && botId && e.user?.id === botId) return true;
-  }
-  return false;
+  const username = me?.username?.toLowerCase();
+  if (username && text.toLowerCase().match(/@[a-z0-9_]+/g)?.includes("@" + username)) return true;
+  return !!botId && [...(msg.entities || []), ...(msg.caption_entities || [])]
+    .some(e => e.type === "text_mention" && e.user?.id === botId);
 }
 async function say2(env, chatId, text) {
   try {
@@ -394,10 +393,10 @@ async function onMyChatMember(env, m) {
       const { emojiMap: emojiMap3 } = await import("../lib/users.js");
       const lib = await emojiMap3(env);
       const title = m.chat.title || "\u06A9\u0627\u0646\u0627\u0644";
-      void notifyAdmin2(env, `\u{1F4E2} \u0645\u0646 \u0627\u062F\u0645\u06CC\u0646 \u06A9\u0627\u0646\u0627\u0644 <b>${title.slice(0, 80)}</b> \u0634\u062F\u0645${m.chat.username ? ` (@${m.chat.username})` : ""} <code>${chatId}</code>
+      void notifyAdmin2(env, `\u{1F4E2} \u0645\u0646 \u0627\u062F\u0645\u06CC\u0646 \u06A9\u0627\u0646\u0627\u0644 <b>${escHtml(title.slice(0, 80))}</b> \u0634\u062F\u0645${m.chat.username ? ` (@${m.chat.username})` : ""} <code>${chatId}</code>
 \u0635\u0627\u062D\u0628 \u06A9\u0627\u0646\u0627\u0644 \u062F\u0631 \u0686\u062A \u062E\u0635\u0648\u0635\u06CC \u0628\u0647\u0645 \u0645\u06CC\u200C\u06AF\u0648\u06CC\u062F \u062A\u0627 \u0641\u0639\u0627\u0644\u0634 \u06A9\u0646\u0645.`);
       if (m.from?.id && !m.from.is_bot) {
-        const dm = `\u2705 \u0645\u0646 \u0627\u062F\u0645\u06CC\u0646 <b>${title.slice(0, 80)}</b> \u0634\u062F\u0645.
+        const dm = `\u2705 \u0645\u0646 \u0627\u062F\u0645\u06CC\u0646 <b>${escHtml(title.slice(0, 80))}</b> \u0634\u062F\u0645.
 
 \u0628\u0631\u0627\u06CC \u0641\u0639\u0627\u0644\u200C\u0633\u0627\u0632\u06CC\u060C \u0647\u0645\u06CC\u0646\u200C\u062C\u0627 \u062F\u0631 \u0686\u062A \u0628\u0647\u0645 \u0628\u06AF\u0648 (\u0645\u062B\u0644\u0627\u064B \xAB\u06A9\u0627\u0646\u0627\u0644\u0645 \u0631\u0648 \u0686\u06A9 \u06A9\u0646\xBB) \u2014 \u062F\u0633\u062A\u0631\u0633\u06CC\u200C\u0647\u0627\u06CC\u0645 \u0631\u0627 \u0632\u0646\u062F\u0647 \u0628\u0631\u0631\u0633\u06CC \u0645\u06CC\u200C\u06A9\u0646\u0645\u061B \u0628\u0639\u062F \u0647\u0631 \u06A9\u0627\u0631\u06CC \u0628\u062E\u0648\u0627\u0647\u06CC \u0631\u0648\u06CC \u06A9\u0627\u0646\u0627\u0644 \u0627\u0646\u062C\u0627\u0645 \u0645\u06CC\u200C\u062F\u0647\u0645: \u0627\u0631\u0633\u0627\u0644 \u067E\u0633\u062A\u060C \u0632\u0645\u0627\u0646\u200C\u0628\u0646\u062F\u06CC \u0648 \u06A9\u0631\u0648\u0646 \u0631\u0648\u0632\u0627\u0646\u0647/\u0647\u0641\u062A\u06AF\u06CC\u060C \u067E\u06CC\u0646/\u0648\u06CC\u0631\u0627\u06CC\u0634/\u062D\u0630\u0641 \u0648\u2026.`;
         try {

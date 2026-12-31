@@ -63,6 +63,7 @@ function deepMerge(base, patch) {
   return out;
 }
 function bustCache() {
+  cacheVersion++;
   cache = null;
 }
 async function readRow(env, key) {
@@ -70,7 +71,9 @@ async function readRow(env, key) {
   return r?.value ?? null;
 }
 async function getSnapshot(env) {
-  if (cache && Date.now() - cache.at < TTL_MS) return cache.snap;
+  const db = env.DB.schemaIdentity ?? env.DB;
+  if (cache?.db === db && Date.now() - cache.at < TTL_MS) return cache.snap;
+  const version = cacheVersion;
   const [cfgRaw, adminRaw, pendRaw] = await Promise.all([
     readRow(env, "config"),
     readRow(env, "admin_id"),
@@ -84,7 +87,8 @@ async function getSnapshot(env) {
     admin_id: envAdmin ?? jsonTry(adminRaw, null),
     pending_admin: pendRaw ? jsonTry(pendRaw, null) : null
   };
-  cache = { at: Date.now(), snap };
+  // A write may have invalidated this read while it was in flight.
+  if (version === cacheVersion) cache = { db, at: Date.now(), snap };
   return snap;
 }
 async function getConfig(env) {
@@ -112,13 +116,22 @@ async function claimAdminId(env, id) {
   return !!r.meta.changes;
 }
 async function saveConfig(env, patch) {
-  const cur = jsonTry(await readRow(env, "config"), {});
-  const next = deepMerge(cur, patch);
-  await env.DB.prepare(
-    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-  ).bind("config", JSON.stringify(next)).run();
-  bustCache();
-  return jsonTry(JSON.stringify(next), defaultSettings(env));
+  // Compare against the version we merged so simultaneous changes from
+  // two admin controls cannot silently revert one another.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const raw = await readRow(env, "config");
+    const next = deepMerge(jsonTry(raw, {}) || {}, patch);
+    const value = JSON.stringify(next);
+    const saved = await env.DB.prepare(
+      `INSERT INTO settings (key,value) VALUES ('config',?)
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS ?`
+    ).bind(value, raw).run();
+    if (saved.meta.changes) {
+      bustCache();
+      return JSON.parse(value);
+    }
+  }
+  throw new Error("Settings changed concurrently. Retry the update.");
 }
 async function getPendingAdmin(env) {
   return (await getSnapshot(env)).pending_admin;
@@ -219,6 +232,7 @@ const DEFAULT_PERSONA = process.env.JINX_PERSONA || [conversationStyle, presenta
 const SOCIAL_PERSONA = process.env.JINX_PERSONA || [conversationStyle, honesty].join("\n\n");
 var TTL_MS = 1e4;
 var cache = null;
+var cacheVersion = 0;
 
 export {
   DEFAULT_PERSONA,
