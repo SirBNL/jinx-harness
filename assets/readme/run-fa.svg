@@ -1,0 +1,96 @@
+<svg id="still" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 355" width="840" height="355" xml:lang="fa" role="img" aria-labelledby="title desc">
+  <title id="title">یک وظیفه در اجرای پروژه</title>
+  <desc id="desc">مدیر کار را به یک عامل می‌سپارد. پس از آزمون و بازبینی، کار برای اصلاح برمی‌گردد یا گزارش ثبت می‌شود. بات پس از بیدار شدن هاست از وضعیت ذخیره‌شده در پایگاه داده ادامه می‌دهد.</desc>
+  <style>
+    :root {
+      --paper:#f7f8fd;--line:#dce0ee;--ink:#1d2442;--muted:#55607e;--subtle:#9ca6bd;
+      --violet:#7045c9;--iris:#ede8ff;--orange:#bc4927;--peach:#ffe8dd;
+      --green:#057663;--mint:#daf5ee;--red:#bc324c;--rose:#ffe4e8;
+    }
+    @media (prefers-color-scheme:dark) {
+      :root {
+        --paper:#121529;--line:#303754;--ink:#f5f5ff;--muted:#b1b8d3;--subtle:#626e93;
+        --violet:#bfabff;--iris:#302651;--orange:#ffab85;--peach:#452d30;
+        --green:#66e0c5;--mint:#153537;--red:#ff91a3;--rose:#452539;
+      }
+    }
+    text {font:600 24px 'Inter',Arial,Tahoma,sans-serif;fill:var(--ink);text-anchor:middle}
+    .mono {font:500 22px 'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+    .axis {fill:var(--muted);font-size:21px}
+    .panel {fill:var(--paper);stroke:var(--line);stroke-width:1.5}
+    .node {stroke:var(--violet);fill:var(--iris);stroke-width:2}
+    .icon {stroke:var(--violet);fill:none;stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round}
+    .link {fill:none;stroke:var(--subtle);stroke-width:2.5}
+    .pass {stroke:var(--green)}
+    .repair {fill:var(--orange);font-size:22px}
+    .db {font-size:22px}
+    .packet {opacity:0}
+    @media (prefers-reduced-motion:no-preference) {
+      .packet {stroke:var(--violet);stroke-width:8;stroke-linecap:round;stroke-dasharray:.65 99.35;animation:advance 8s linear infinite}
+      .return {animation:back 8s linear infinite}
+      @keyframes advance {
+        0% {opacity:1;stroke-dashoffset:0}
+        38%,56% {opacity:1;stroke-dashoffset:-75}
+        57% {opacity:0;stroke-dashoffset:-25}
+        58% {opacity:1;stroke-dashoffset:-25}
+        96%,100% {opacity:1;stroke-dashoffset:-100}
+      }
+      @keyframes back {0%,38%{opacity:0;stroke-dashoffset:0} 40%,54%{opacity:1} 56%,100%{opacity:0;stroke-dashoffset:-100}}
+    }
+    #still:target * {animation:none !important}
+  </style>
+  <defs>
+    <path id="arrow" d="M-8 -6L0 0L-8 6" fill="none" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path id="back" d="M590 157V181Q590 206 565 206H275Q250 206 250 181V157" pathLength="100" fill="none"/>
+  </defs>
+  <rect class="panel" x="1" y="1" width="838" height="353" rx="22"/>
+
+  <path d="M80 73H760" class="link"/>
+  <path d="M80 73H760" pathLength="100" class="packet" fill="none"/>
+  <g stroke="var(--subtle)">
+    <use href="#arrow" x="198" y="73"/><use href="#arrow" x="368" y="73"/>
+    <use href="#arrow" x="538" y="73"/><use href="#arrow" x="708" y="73"/>
+  </g>
+  <g transform="translate(80 73)">
+    <circle r="40" class="node"/>
+    <path class="icon" d="M-17 -15V16 M-10 -14H16 M-10 0H8 M-10 14H13"/>
+  </g>
+  <g transform="translate(250 73)">
+    <circle r="40" class="node"/>
+    <path class="icon" d="M-10 -11L-21 0L-10 11 M10 -11L21 0L10 11 M4 -16L-4 16"/>
+  </g>
+  <g transform="translate(420 73)">
+    <circle r="40" class="node"/>
+    <path class="icon" d="M-10 -18H10 M-5 -18V-6L-17 14Q-18 18 -14 18H14Q18 18 17 14L5 -6V-18 M-10 4H10"/>
+  </g>
+  <g transform="translate(590 73)">
+    <circle r="40" class="node"/>
+    <circle cx="-4" cy="-4" r="14" class="icon"/><path class="icon" d="M6 6L19 19"/>
+  </g>
+  <g transform="translate(760 73)">
+    <circle r="40" class="node pass" style="fill:var(--mint)"/>
+    <path class="icon pass" d="M-15 0L-4 11L17 -12"/>
+  </g>
+  <text x="80" y="147" direction="rtl">مدیر پروژه</text>
+  <text x="250" y="147" direction="rtl">عامل</text>
+  <text x="420" y="147" direction="rtl">آزمون</text>
+  <text x="590" y="147" direction="rtl">بازبینی</text>
+  <text x="760" y="147" direction="rtl">گزارش</text>
+  <use href="#back" stroke="var(--orange)" stroke-width="2.5" stroke-dasharray="1.4 1.4"/>
+  <use href="#back" class="packet return" style="stroke:var(--orange)"/>
+  <use href="#arrow" stroke="var(--orange)" transform="translate(250 160) rotate(-90)"/>
+  <rect x="328" y="183" width="184" height="46" rx="20" fill="var(--peach)"/>
+  <text x="420" y="214" class="repair" direction="rtl">اصلاح</text>
+  <path d="M30 249H810" stroke="var(--line)" stroke-width="2"/>
+  <path d="M250 301H299 M532 301H581" class="link" stroke-dasharray="5 4"/>
+  <use href="#arrow" x="299" y="301" stroke="var(--subtle)"/>
+  <use href="#arrow" x="581" y="301" stroke="var(--subtle)"/>
+  <g class="icon" transform="translate(52 301)">
+    <ellipse cy="-11" rx="16" ry="6"/><path d="M-16 -11V11A16 6 0 0 0 16 11V-11 M-16 0A16 6 0 0 0 16 0"/>
+  </g>
+  <text class="db" x="156" y="309" direction="rtl">ذخیرهٔ وضعیت</text>
+  <path class="icon" style="stroke:var(--muted)" d="M348 284a17 17 0 1 0 16 25 A19 19 0 0 1 348 284Z"/>
+  <text class="db" x="448" y="309" direction="rtl">توقف برنامه</text>
+  <path class="icon pass" d="M619 287L642 301L619 315Z"/>
+  <text class="db" x="734" y="309" direction="rtl">ازسرگیری کار</text>
+</svg>

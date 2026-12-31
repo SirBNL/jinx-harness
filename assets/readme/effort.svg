@@ -1,0 +1,82 @@
+<svg id="still" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 348" width="840" height="348" xml:lang="en" role="img" aria-labelledby="title desc">
+  <title id="title">/effort</title>
+  <desc id="desc">Maximum steps per chat reply. Work and Coder limits range from 5 and 8 to 36 and 48. The default server cap is 36.</desc>
+  <style>
+    :root {
+      --paper:#f7f8fd;--line:#dce0ee;--ink:#1d2442;--muted:#55607e;--subtle:#9ca6bd;
+      --violet:#7045c9;--iris:#ede8ff;--orange:#bc4927;--peach:#ffe8dd;
+      --green:#057663;--mint:#daf5ee;--red:#bc324c;--rose:#ffe4e8;
+    }
+    @media (prefers-color-scheme:dark) {
+      :root {
+        --paper:#121529;--line:#303754;--ink:#f5f5ff;--muted:#b1b8d3;--subtle:#626e93;
+        --violet:#bfabff;--iris:#302651;--orange:#ffab85;--peach:#452d30;
+        --green:#66e0c5;--mint:#153537;--red:#ff91a3;--rose:#452539;
+      }
+    }
+    text {font:600 24px 'Inter',Arial,Tahoma,sans-serif;fill:var(--ink);text-anchor:middle}
+    .mono {font:500 22px 'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+    .axis {fill:var(--muted);font-size:21px}
+    .panel {fill:var(--paper);stroke:var(--line);stroke-width:1.5}
+    .work {fill:var(--orange)}
+    .coder {fill:var(--violet)}
+    .level {font:600 24px 'SFMono-Regular',Consolas,'Liberation Mono',monospace;text-anchor:end}
+    .value {font-size:22px;text-anchor:start}
+    @media (prefers-reduced-motion:no-preference) {
+      .bar {transform-box:fill-box;transform-origin:left center;animation:grow 1s ease-out backwards}
+      .band2 .bar {animation-delay:.14s}
+      .band3 .bar {animation-delay:.28s}
+      .band4 .bar {animation-delay:.42s}
+      @keyframes grow {from{transform:scaleX(.04)} to{transform:scaleX(1)}}
+    }
+    #still:target * {animation:none !important}
+  </style>
+  <defs>
+    <pattern id="extra" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="8" height="8" fill="var(--iris)"/>
+      <path d="M-1 1L1 -1 M-1 9L9 -1 M7 9L9 7" stroke="var(--violet)" stroke-width="2.8"/>
+    </pattern>
+  </defs>
+  <rect class="panel" x="1" y="1" width="838" height="346" rx="22"/>
+
+  <!-- The dashed line marks max_iterations. Each step occupies 12.5 units. -->
+  <text x="88" y="45" class="mono">/effort</text>
+  <path d="M30 65H810" stroke="var(--line)" stroke-width="2"/>
+  <rect x="224" y="29" width="28" height="13" class="work" rx="5"/>
+  <text x="297" y="44" class="mono">Work</text>
+  <rect x="391" y="29" width="28" height="13" class="coder" rx="5"/>
+  <text x="469" y="44" class="mono">Coder</text>
+  <path stroke="var(--subtle)" stroke-width="2" d="M610 64V330" stroke-dasharray="5 5"/>
+  <path d="M598 39H622L610 52Z" fill="var(--muted)"/>
+  <text x="610" y="33" class="mono axis">36</text>
+  <path d="M160 79V331" stroke="var(--line)" stroke-width="2.5"/>
+  <g class="band1" transform="translate(160 104)">
+    <text x="-24" y="8" class="level">low</text>
+    <rect class="work bar" y="-20" width="62.5" height="14" rx="5"/>
+    <text x="73.5" y="-5" class="work value">5</text>
+    <rect class="coder bar" y="6" width="100" height="14" rx="5"/>
+    <text x="111" y="21" class="coder value">8</text>
+  </g>
+  <g class="band2" transform="translate(160 170)">
+    <text x="-24" y="8" class="level">medium</text>
+    <rect class="work bar" y="-20" width="150" height="14" rx="5"/>
+    <text x="161" y="-5" class="work value">12</text>
+    <rect class="coder bar" y="6" width="200" height="14" rx="5"/>
+    <text x="211" y="21" class="coder value">16</text>
+  </g>
+  <g class="band3" transform="translate(160 236)">
+    <text x="-24" y="8" class="level">high</text>
+    <rect class="work bar" y="-20" width="275" height="14" rx="5"/>
+    <text x="286" y="-5" class="work value">22</text>
+    <rect class="coder bar" y="6" width="350" height="14" rx="5"/>
+    <text x="361" y="21" class="coder value">28</text>
+  </g>
+  <g class="band4" transform="translate(160 302)">
+    <text x="-24" y="8" class="level">max</text>
+    <rect class="work bar" y="-20" width="450" height="14" rx="5"/>
+    <text x="461" y="-5" class="work value">36</text>
+    <rect class="coder bar" y="6" width="450" height="14" rx="5"/>
+    <rect class="bar" x="450" y="6" width="150" height="14" rx="4" fill="url(#extra)"/>
+    <text x="611" y="21" class="coder value">48</text>
+  </g>
+</svg>

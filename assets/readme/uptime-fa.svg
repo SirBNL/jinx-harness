@@ -1,0 +1,76 @@
+<svg id="still" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 288" width="840" height="288" xml:lang="fa" role="img" aria-labelledby="title desc">
+  <title id="title">هفت بررسی سایت، دو رویداد</title>
+  <desc id="desc">سایت ساعت ۰۹:۰۹ از دسترس خارج می‌شود و ساعت ۰۹:۱۵ برمی‌گردد. تکرار وضعیت قبلی رویداد تازه‌ای نمی‌سازد.</desc>
+  <style>
+    :root {
+      --paper:#f7f8fd;--line:#dce0ee;--ink:#1d2442;--muted:#55607e;--subtle:#9ca6bd;
+      --violet:#7045c9;--iris:#ede8ff;--orange:#bc4927;--peach:#ffe8dd;
+      --green:#057663;--mint:#daf5ee;--red:#bc324c;--rose:#ffe4e8;
+    }
+    @media (prefers-color-scheme:dark) {
+      :root {
+        --paper:#121529;--line:#303754;--ink:#f5f5ff;--muted:#b1b8d3;--subtle:#626e93;
+        --violet:#bfabff;--iris:#302651;--orange:#ffab85;--peach:#452d30;
+        --green:#66e0c5;--mint:#153537;--red:#ff91a3;--rose:#452539;
+      }
+    }
+    text {font:600 24px 'Inter',Arial,Tahoma,sans-serif;fill:var(--ink);text-anchor:middle}
+    .mono {font:500 22px 'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+    .axis {fill:var(--muted);font-size:21px}
+    .panel {fill:var(--paper);stroke:var(--line);stroke-width:1.5}
+    .ok {fill:var(--green)}
+    .bad {fill:var(--red)}
+    .halo {opacity:.18}
+    .sweep {opacity:0}
+    @media (prefers-reduced-motion:no-preference) {
+      .sweep {animation:scan 9s linear infinite}
+      .halo {transform-box:fill-box;transform-origin:center;animation:pulse 9s ease-out infinite}
+      .up {animation-delay:2.5s}
+      @keyframes scan {0%,94%,100%{opacity:0} 6%,88%{opacity:.45} 0%{transform:translateX(0)} 94%,100%{transform:translateX(660px)}}
+      @keyframes pulse {0%,39%,62%,100%{opacity:.18;transform:scale(1)} 46%{opacity:.48;transform:scale(.85)} 55%{opacity:.07;transform:scale(1.48)}}
+    }
+    #still:target * {animation:none !important}
+  </style>
+
+  <rect class="panel" x="1" y="1" width="838" height="286" rx="22"/>
+
+  <g stroke="var(--line)" stroke-width="1.6" stroke-dasharray="5 7">
+    <path d="M110 92H780 M110 187H780"/>
+    <path d="M115 64V220 M225 64V220 M335 64V220 M445 64V220 M555 64V220 M665 64V220 M775 64V220"/>
+  </g>
+  <text class="mono axis" x="56" y="49">HTTP</text>
+  <text class="mono ok" x="56" y="100">200</text>
+  <text class="mono bad" x="56" y="195">503</text>
+  <path fill="var(--rose)" opacity=".58" d="M445 92H665V187H445Z"/>
+  <g fill="none" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+    <path stroke="var(--green)" d="M115 92H445 M665 187V92H775"/>
+    <path stroke="var(--red)" d="M445 92V187H665"/>
+  </g>
+  <path class="sweep" d="M115 63V221" stroke="var(--violet)" stroke-width="2.5"/>
+  <circle class="halo bad" cx="445" cy="187" r="20"/>
+  <circle class="halo up ok" cx="665" cy="92" r="20"/>
+  <circle cx="115" cy="92" r="7.5" fill="var(--paper)" stroke="var(--green)" stroke-width="4"/>
+  <circle cx="225" cy="92" r="7.5" fill="var(--paper)" stroke="var(--green)" stroke-width="4"/>
+  <circle cx="335" cy="92" r="7.5" fill="var(--paper)" stroke="var(--green)" stroke-width="4"/>
+  <circle cx="445" cy="187" r="7.5" fill="var(--red)" stroke="var(--red)" stroke-width="4"/>
+  <circle cx="555" cy="187" r="7.5" fill="var(--paper)" stroke="var(--red)" stroke-width="4"/>
+  <circle cx="665" cy="92" r="7.5" fill="var(--green)" stroke="var(--green)" stroke-width="4"/>
+  <circle cx="775" cy="92" r="7.5" fill="var(--paper)" stroke="var(--green)" stroke-width="4"/>
+  <text x="115" y="254" class="mono axis">09:00</text>
+  <text x="225" y="254" class="mono axis">09:03</text>
+  <text x="335" y="254" class="mono axis">09:06</text>
+  <text x="445" y="254" class="mono axis">09:09</text>
+  <text x="555" y="254" class="mono axis">09:12</text>
+  <text x="665" y="254" class="mono axis">09:15</text>
+  <text x="775" y="254" class="mono axis">09:18</text>
+  <g transform="translate(445 0)">
+    <rect x="-80" y="21" width="160" height="46" fill="var(--rose)" rx="15"/>
+    <path d="M-7 66L0 73L7 66" fill="var(--rose)"/>
+    <text class="bad" x="0" y="52" direction="rtl">قطعی</text>
+  </g>
+  <g transform="translate(665 0)">
+    <rect x="-90" y="21" width="180" height="46" fill="var(--mint)" rx="15"/>
+    <path d="M-7 66L0 73L7 66" fill="var(--mint)"/>
+    <text class="ok" x="0" y="52" direction="rtl">اتصال مجدد</text>
+  </g>
+</svg>
