@@ -53,6 +53,13 @@ function startMock(file, extraEnv) {
   });
 }
 function ctrl(mock, obj) {
+  // Exit commands close stdout without sending a JSON reply.
+  if (obj.op === 'exit') return new Promise(resolve => {
+    if (mock.child.exitCode !== null || mock.child.signalCode !== null) return resolve();
+    const timer = setTimeout(() => mock.child.kill(), 2000);
+    mock.child.once('exit', () => { clearTimeout(timer); resolve(); });
+    mock.child.stdin.end(JSON.stringify(obj) + '\n');
+  });
   return new Promise((resolve) => {
     let buf = '';
     const h = (c) => {
@@ -79,7 +86,7 @@ function ctrl(mock, obj) {
 
   // 1. fresh fixture from the repo tree
   const FIX = fs.mkdtempSync(path.join(os.tmpdir(), 'jx-e2e-'));
-  fs.cpSync(ROOT, FIX, { recursive: true, filter: (src) => !/[/\\](node_modules|\.git|portable[/\\]\.env)$/.test(src) });
+  fs.cpSync(ROOT, FIX, { recursive: true, filter: (src) => !/[/\\](node_modules|\.git|portable[/\\](?:data|\.env.*|mcp\.json))$/.test(src) });
   try { fs.rmSync(path.join(FIX, 'portable', 'data'), { recursive: true, force: true }); } catch { /* ok */ }
   fs.mkdirSync(path.join(FIX, 'portable', 'data'), { recursive: true });
   T('fixture: repo copied', fs.existsSync(path.join(FIX, 'dist', 'portable.cjs')) && fs.existsSync(path.join(FIX, 'mcp-bridge.cjs')));
@@ -155,7 +162,7 @@ function ctrl(mock, obj) {
   const bootLog = [];
   const agent = spawn(process.execPath, [path.join(FIX, 'app.js')], {
     cwd: FIX,
-    env: (() => { const _e = { ...process.env, JINX_FORCE_FETCH_SHIM: '0', HOME: FIX }; delete _e.PORT; return _e; })(),
+    env: { PATH: process.env.PATH, HOME: FIX, JINX_FORCE_FETCH_SHIM: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   agent.stdout.on('data', (c) => { bootLog.push(String(c)); });
@@ -323,7 +330,8 @@ function ctrl(mock, obj) {
   while (Date.now() < mockaiDeadline && !mockaiFinal) {
     const d = await ctrl(tg, { op: 'dump' });
     if (!d) break;
-    mockaiFinal = allOut(d).filter((m) => /mockai/i.test(fullText(m)) && /42/.test(fullText(m))).pop() || null;
+    // Approval cards also contain "mockai" and may have "42" in a random port or URL.
+    mockaiFinal = allOut(d).find(m => /mockai MCP server computed 20 \+ 22 = 42/.test(fullText(m))) || null;
     if (!mockaiFinal) await sleep(600);
   }
   T('oauth: login-gated tool used end-to-end (20+22=42 via mockai)', !!mockaiFinal, mockaiFinal ? fullText(mockaiFinal).slice(0, 140) : 'no mockai answer');

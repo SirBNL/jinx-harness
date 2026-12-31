@@ -227,6 +227,7 @@ const guestCtx = { admin: false, chat: { id: 8, type: 'private' }, user: { id: 8
     const addOut = await reg.BY_NAME.get('mcp_mockai_add').handler({}, { a: 20, b: 22 });
     eq(addOut.content, '42', 'D: authenticated tool call works');
     const st = await ctrl(mockOauth, { op: 'stats' });
+    eq(st.stats.initialize, 1, 'D: OAuth establishes exactly one session');
     T('D: AS saw register+authorize+token', st && st.oauth.register >= 1 && st.oauth.authorize >= 1 && st.oauth.token >= 1 && st.oauth.rejected === 0, JSON.stringify(st && st.oauth));
 
     // D4: HTTP callback handler (fresh flow, this time through http())
@@ -240,6 +241,14 @@ const guestCtx = { admin: false, chat: { id: 8, type: 'private' }, user: { id: 8
       r.end = (x) => { r.body = String(x == null ? '' : x); r.done = true; };
       return r;
     };
+    const statusUrl = new URL('http://x/oauth/mcp/status');
+    for (const allowed of [false, true]) {
+      const res = fakeRes();
+      await oauth.http({ WEBHOOK_SECRET: 'test-secret' }, {
+        headers: allowed ? { authorization: 'Bearer test-secret' } : {}
+      }, res, statusUrl, statusUrl.pathname);
+      eq(res.statusCode, allowed ? 200 : 403, 'D: MCP status checks panel access (' + allowed + ')');
+    }
     const res400 = fakeRes();
     await oauth.http({}, {}, res400, new URL('http://x/oauth/mcp/callback'), '/oauth/mcp/callback');
     T('E: callback without code → 400 + guidance', res400.statusCode === 400 && /OAuth|MCP/.test(res400.body), 'status=' + res400.statusCode);
@@ -253,10 +262,15 @@ const guestCtx = { admin: false, chat: { id: 8, type: 'private' }, user: { id: 8
     T('E: callback success page rendered', resOk.statusCode === 200 && /✅|متصل/.test(resOk.body), resOk.body.slice(0, 100));
 
     // D5: token refresh on force
-    const refreshed = await oauth.authHeaderFor(u, { force: true });
+    const [refreshed, concurrent] = await Promise.all([
+      oauth.authHeaderFor(u, { force: true }), oauth.authHeaderFor(u, { force: true })
+    ]);
+    eq(refreshed, concurrent, 'D: concurrent callers receive the same renewal');
+    T('D: retains the refresh token when the issuer omits a replacement', oauth.tokenStatus().some(t => t.url === u && t.canRefresh));
     T('D: forced refresh returns new Bearer', /^Bearer tok-/.test(String(refreshed)), String(refreshed).slice(0, 40));
     const st2 = await ctrl(mockOauth, { op: 'stats' });
-    T('D: AS saw the refresh grant', st2 && st2.oauth.refresh >= 1, JSON.stringify(st2 && st2.oauth));
+    eq(st2.stats.initialize, 3, 'D: token renewal does not open another session');
+    T('D: AS saw one refresh grant', st2 && st2.oauth.refresh === 1, JSON.stringify(st2 && st2.oauth));
 
     // D6: bad state rejected
     const bad = await oauth.completeWithState('deadbeef', 'ac-x');

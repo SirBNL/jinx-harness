@@ -42,7 +42,7 @@ JINX_PUBLIC_URL=https://your-host.example/cgi-bin/index.cgi
 
 - کال‌بک روی `/oauth/mcp/callback` سرو می‌شه (از طریق همون `index.cgi` — بدون پورت باز).
 - اگر مرورگر به کال‌بک نرسید (مثلاً سرور لاگین فقط localhost رو قبول می‌کنه): **آدرس نهایی** رو از نوار آدرس مرورگر کپی کن و همون‌جا توی چت بفرست — ایجنت با `mcp_oauth_complete` ادامه‌ی تبادل رو خودش کامل می‌کنه.
-- وضعیت جریان‌های در جریان و توکن‌ها: `https://your-host/…/oauth/mcp/status` (بدون نمایش خود توکن‌ها).
+- برای دیدن وضعیت ورودها، مسیر `/oauth/mcp/status` را روی HTTPS با هدر `Authorization: Bearer <WEBHOOK_SECRET>` فراخوانی کن. خود توکن‌ها نمایش داده نمی‌شوند.
 - توکن‌ها در `portable/data/mcp-tokens.json` با مجوز `600` ذخیره می‌شن و هرگز لاگ نمی‌شن.
 
 ## تنظیم چند سرور

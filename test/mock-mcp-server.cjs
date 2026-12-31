@@ -197,7 +197,8 @@ const server = http.createServer((req, res) => {
         if (!/^ref-[0-9a-f]{24}$/.test(refresh)) { json(res, 400, { error: 'invalid_grant' }); return; }
         const access = 'tok-' + crypto.randomBytes(12).toString('hex');
         VALID_TOKENS.add(access);
-        json(res, 200, { access_token: access, refresh_token: refresh, token_type: 'Bearer', expires_in: 900 });
+        // Refresh responses may omit refresh_token (RFC 6749 section 6).
+        json(res, 200, { access_token: access, token_type: 'Bearer', expires_in: 900 });
         return;
       }
       json(res, 400, { error: 'unsupported_grant_type' });
