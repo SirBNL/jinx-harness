@@ -199,10 +199,13 @@ function myChatMemberUpdate(adderId) {
   await ctrl(tg, { op: 'queue', update: msgUpdate(70002, 'post hello to chat -100222') });
   await sleep(1500);
   await ctrl(tg, { op: 'queue', update: cbUpdate(70002, 'x:mode:full') });
-  d = await waitTraffic(tg, (x) => channelPosts(x).length >= 1, 45_000);
+  // The channel post and the owner's final reply arrive in separate API calls.
+  const ownerReply = (x) => allOut(x).find((m) =>
+    Number(m.chat_id) === 70002 && /SENT_OK|DENIED/.test(fullText(m)));
+  d = await waitTraffic(tg, (x) => channelPosts(x).length >= 1 && ownerReply(x), 45_000);
   const s2ok = !!(d && channelPosts(d).length >= 1);
   T('S2: channel owner can post to their own channel', s2ok, s2ok ? '' : JSON.stringify(allOut(d || {}).map((m) => [m.chat_id, fullText(m).slice(0, 60)])).slice(0, 260));
-  const ownerFinal = d && allOut(d).filter((m) => Number(m.chat_id) === 70002 && /SENT_OK|DENIED/.test(fullText(m))).pop();
+  const ownerFinal = d && ownerReply(d);
   T('S2: owner got the tool-driven final answer', !!ownerFinal && /SENT_OK/.test(fullText(ownerFinal)), ownerFinal ? fullText(ownerFinal).slice(0, 80) : 'no final answer to the owner');
 
   // ══ S3 — THE INCIDENT: the bot admin does NOT own the channel ════════
