@@ -5,7 +5,7 @@
 - Add persistent `/run` projects in private Coder chats. A single background worker coordinates role-specific agents, batches QuickJS tests and saves guarded progress, reports and token reservations in SQLite. Migration 0011 tracks file revisions. See [shared-hosting guidance](docs/PROJECT-RUNS-FA.md).
 - Add private Work and Coder spaces with persistent chats, localized inline navigation, per-chat effort, scoped history and import of existing private projects.
 - Add read-only planning, one-tap implementation, bounded source import, pre-edit snapshots, diff and confirmed restore, QuickJS checks and a bounded repair loop. See the [Persian user guide](docs/STUDIO-FA.md).
-- Require a one-time file key for the setup wizard and a unique `WEBHOOK_SECRET` for configured installations. Install the whole tree including `portable/config.cjs`. See [upgrade instructions](README.md#quick-start).
+- Require a one-time file key for the setup wizard and a unique `WEBHOOK_SECRET` for configured installations. Install the whole tree including `portable/config.cjs`. See [upgrade instructions](docs/SETUP.md#upgrade).
 - Preserve webhooks through the CGI gateway. Confirm Telegram updates after queue acceptance and persist the sql.js snapshot before acknowledgement. Route widget queries and let cancellation reach a running turn.
 - Scope watcher and mission controls to their owner and chat. Create webhook watchers in private chat. Respect access changes, pending digest pages, independent token budgets and concurrent settings updates.
 - Open one MCP session after OAuth login, share concurrent renewals, preserve refresh tokens when the issuer omits a replacement and require panel authorization for the MCP status route.
