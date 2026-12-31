@@ -4,7 +4,7 @@ import { StreamFailure, chat } from "./client.js";
 import { subagentPrompt } from "./prompts.js";
 import { smartCompactTranscript } from "../lib/compact.js";
 import { detectModelContext, estimateMessageTokens, estimateTranscriptTokens } from "../lib/model-context.js";
-import { recordCompactionEvent, recordTokenUsage } from "../lib/tokens.js";
+import { BACKGROUND_SOURCES, recordCompactionEvent, recordTokenUsage } from "../lib/tokens.js";
 import { now, truncate } from "../lib/util.js";
 import { SUBAGENT_FORBIDDEN, executeTool } from "../tools/index.js";
 
@@ -103,7 +103,7 @@ async function runSubAgents(env, ctx, tasks, opts) {
           chatId: ctx.chat?.id ?? 0,
           model: res.model || subModelSpec.model || env.JINX_MODEL || "",
           modelSpec: subModelSpec,
-          source: "subagent",
+          source: BACKGROUND_SOURCES.includes(ctx.source) ? ctx.source : "subagent",
           usage: res.usage,
           estimatedPrompt: estPrompt,
           estimatedCompletion: estimateMessageTokens(m),

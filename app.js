@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ═══════════════════════════════════════════════════════════════════════════
-//  Jinx Harness v9.3 (open-source) — startup file
+//  Jinx Harness — startup file
 //
 //  Works in three environments, no build step, no npm install required:
 //   • cPanel "Setup Node.js App" (Passenger) — pick this file as startup
@@ -25,69 +25,24 @@ const fs = require('node:fs');
 // Passenger/cron may start us from any cwd — always work from package root
 process.chdir(__dirname);
 
-// Passenger exposes its port as PORT; normalize to PORTABLE_PORT
-if (process.env.PORT && !process.env.PORTABLE_PORT) {
-  process.env.PORTABLE_PORT = process.env.PORT;
-}
-
-// ── port resolution (identical algorithm in gateway.cjs) ───────────────────
-function fnv1a(s) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = (h * 0x01000193) >>> 0;
-  }
-  return h >>> 0;
-}
-function computePort() {
-  return 41000 + (fnv1a(String(process.env.HOME || process.cwd())) % 2000);
-}
-function resolvePort() {
-  if (process.env.PORTABLE_PORT) {
-    const p = Number(process.env.PORTABLE_PORT);
-    if (p > 1024 && p < 65536) return p;
-  }
-  try {
-    const p = parseInt(fs.readFileSync(path.join(__dirname, 'portable', 'data', 'port.txt'), 'utf8').trim(), 10);
-    if (p > 1024 && p < 65536) return p;
-  } catch { /* no port file yet */ }
-  return computePort();
-}
-const PORT = resolvePort();
-try {
-  fs.mkdirSync(path.join(__dirname, 'portable', 'data'), { recursive: true });
-  fs.writeFileSync(path.join(__dirname, 'portable', 'data', 'port.txt'), String(PORT) + '\n');
-} catch { /* best-effort */ }
-
-// ── load portable/.env into process.env (real environment wins) ────────────
-const ENV_FILE = path.join(__dirname, 'portable', '.env');
-function parseEnvFile(p) {
-  const out = {};
-  try {
-    for (const line of fs.readFileSync(p, 'utf8').split(/\r?\n/)) {
-      const t = line.trim();
-      if (!t || t.startsWith('#')) continue;
-      const eq = t.indexOf('=');
-      if (eq <= 0) continue;
-      const k = t.slice(0, eq).trim();
-      let v = t.slice(eq + 1).trim();
-      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-        v = v.slice(1, -1);
-      }
-      out[k] = v;
-    }
-  } catch { /* missing file */ }
-  return out;
-}
-for (const [k, v] of Object.entries(parseEnvFile(ENV_FILE))) {
-  if (!(k in process.env)) process.env[k] = v;
-}
-
-// ── self-test: node app.js --check ─────────────────────────────────────────
+const { readEnv, resolvePort, providerKey } = require('./portable/config.cjs');
 if (process.argv.includes('--check')) {
-  require(path.join(__dirname, 'check.js'));
+  require('./check.js');
   return;
 }
+
+const hostEnv = { ...process.env };
+const cfg = readEnv(__dirname);
+const PORT = resolvePort(__dirname, process.env, cfg);
+for (const [key, value] of Object.entries(cfg)) {
+  if (!(key in process.env)) process.env[key] = value;
+}
+process.env.PORTABLE_PORT = String(PORT);
+try {
+  const dir = path.join(__dirname, 'portable', 'data');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'port.txt'), PORT + '\n');
+} catch { /* best-effort */ }
 
 // ── deploy probe (only trace of boot on cron-driven hosts) ─────────────────
 try {
@@ -99,12 +54,8 @@ try {
 } catch { /* best-effort */ }
 
 // ── mode selection ─────────────────────────────────────────────────────────
-const cfg = parseEnvFile(ENV_FILE);
-const tok = process.env.BOT_TOKEN || cfg.BOT_TOKEN;
-const key = process.env.JINX_API_KEY || cfg.JINX_API_KEY;
-const baseUrl = process.env.JINX_BASE_URL || cfg.JINX_BASE_URL;
-const model = process.env.JINX_MODEL || cfg.JINX_MODEL;
-const configured = !!(tok && key && baseUrl && model);
+const configured = process.env.BOT_TOKEN?.trim() && providerKey(process.env) &&
+  process.env.JINX_BASE_URL?.trim() && process.env.JINX_MODEL?.trim();
 
 if (!configured) {
   // ── SETUP MODE: web wizard only, no Telegram, no agent ───────────────────
@@ -112,10 +63,8 @@ if (!configured) {
   const setup = require('./setup-server.cjs');
   setup.start({
     port: PORT,
+    hostEnv,
     root: __dirname,
-    // In CGI mode the gateway holds a per-install key so neighbours on a
-    // shared host cannot configure your bot. Passenger is isolated anyway.
-    setupKey: process.env.JINX_GATEWAY === '1',
   });
   return;
 }

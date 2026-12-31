@@ -5,22 +5,24 @@ import path from "node:path";
 import os from "node:os";
 import { build } from "esbuild";
 import { createRequire } from "node:module";
-import { applyMigrations, openDatabase, openSqlJs, makeD1 } from "../portable/runtime.mjs";
+import { applyMigrations, openDatabase, openSqlJs, makeD1, makeDurable } from "../portable/runtime.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jinx-telegram-"));
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const outfile = path.join(dir, "dispatcher.cjs");
 await build({
   stdin: { contents: `
+    export { JinxChat } from "./src/do/chats.js";
+    export { queueKey } from "./src/lib/serialize.js";
     export { handleUpdate } from "./src/bot/dispatcher.js";
     export { parseMedia, expireDeliveries } from "./src/bot/media.js";
     export { chat } from "./src/ai/client.js";
-    export { bustCache, saveConfig } from "./src/lib/settings.js";
+    export { bustCache, saveConfig, setPendingAdmin, getPendingAdmin, isCancelled } from "./src/lib/settings.js";
   `, resolveDir: process.cwd() },
   bundle: true, platform: "node", format: "cjs", outfile, loader: { ".wasm": "empty" },
   external: ["../mcp-bridge.cjs", "../mcp-oauth.cjs"]
 });
-const { handleUpdate, parseMedia, expireDeliveries, chat, bustCache, saveConfig } = createRequire(import.meta.url)(outfile);
+const { JinxChat, queueKey, setPendingAdmin, getPendingAdmin, isCancelled, handleUpdate, parseMedia, expireDeliveries, chat, bustCache, saveConfig } = createRequire(import.meta.url)(outfile);
 const migrations = fs.readdirSync("migrations").filter(f => f.endsWith(".sql")).sort()
   .map(f => [f, fs.readFileSync(path.join("migrations", f), "utf8")]);
 
@@ -190,4 +192,65 @@ for (const open of [openDatabase, openSqlJs]) test("dispatcher, approvals, bot r
   await saveConfig(env, { notify_admin: { errors: false } });
   await guest("ordinary question");
   assert.deepEqual(tg.filter(o => o.chat_id === 99).map(o=>o.method), []);
+});
+
+for (const open of [openDatabase, openSqlJs]) test("queued widgets, access changes and stop commands via " + open.name, async t => {
+  const db = await open(path.join(dir, "widget-" + open.name + ".db"));
+  const original = global.fetch;
+  const durable = makeDurable(db);
+  t.after(() => { global.fetch = original; durable.stop(); db.close(); });
+  applyMigrations(db, migrations);
+  bustCache();
+  const env = { DB: makeD1(db), ADMIN_ID: "44", BOT_TOKEN: "123:mock", JINX_MODEL: "mock",
+    JINX_BASE_URL: "https://provider.test", TELEGRAM_API_BASE: "https://telegram.test" };
+  await saveConfig(env, { agent: { stream: false }, notify_admin: { new_user: false, errors: false } });
+  const requests = [], answers = [];
+  const from = { id: 44, first_name: "Tester", language_code: "en" };
+  const chat = { id: 44, type: "private" };
+  const storage = durable.kv("JinxChat::c44");
+  const worker = new JinxChat({ storage }, env);
+  global.fetch = async (url, opts) => {
+    const body = JSON.parse(opts.body || "{}");
+    if (url.endsWith("/chat/completions")) {
+      requests.push(body);
+      const message = requests.length === 1 ? { role: "assistant", content: null, tool_calls: [
+        { id: "call1", type: "function", function: { name: "answer_widget",
+          arguments: JSON.stringify({ widget_query_id: "tap", data: "س🙂".repeat(250) }) } }
+      ] } : { role: "assistant", content: "Done." };
+      return Response.json({ choices: [{ message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }] });
+    }
+    if (url.endsWith("/answerWidgetQuery")) answers.push(body);
+    const me = { id: 123, username: "JinxAgent" };
+    return Response.json({ ok: true, result: url.endsWith("/getMe") ? me : { message_id: 8 } });
+  };
+  const event = { update_id: 1, widget_query: { id: "tap", from, message: { chat, message_id: 7 }, data: "ok" } };
+  const shared = { update_id: 2, shared_widget_query: { id: "shared", from, widget_id: "42" } };
+  assert.equal(queueKey(event), "c44");
+  assert.equal(queueKey(shared), "c44");
+  for (const update of [event, event, shared]) {
+    await worker.enqueue(update);
+    durable.stop();
+    await worker.drainOne();
+  }
+  assert.deepEqual(answers.map(a => a.widget_query_id), ["tap", "shared"]);
+  assert.ok(Buffer.byteLength(answers[0].data) <= 1024);
+  assert.match(answers[0].data, /^(?:س🙂)+س?$/u);
+  assert.match(requests[0].messages.at(-1).content, /message_id=7/);
+  const before = requests.length;
+  await saveConfig(env, { access_mode: "admin_only" });
+  const other = { ...from, id: 55 };
+  await handleUpdate(env, { shared_widget_query: { ...shared.shared_widget_query, from: other } });
+  await handleUpdate(env, { callback_query: { id: "stale", from: other, data: "u:clear:yes", message: { chat } } });
+  assert.equal(requests.length, before);
+  assert.equal(answers.length, 2);
+  assert.ok(db.prepare("SELECT count(*) n FROM messages WHERE chat_id=44").get().n > 0);
+  const command = (update_id, text) => worker.enqueue({ update_id, message: { chat, from, text } });
+  await setPendingAdmin(env, { chat_id: 44, action: "await_input" });
+  await command(3, "/cancel@OtherBot");
+  assert.ok(await getPendingAdmin(env));
+  await command(4, "/cancel@JinxAgent");
+  assert.equal(await getPendingAdmin(env), null);
+  assert.equal(await isCancelled(env, 44), false);
+  await command(5, "/stop");
+  assert.equal(await isCancelled(env, 44), true);
 });

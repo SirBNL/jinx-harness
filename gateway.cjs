@@ -20,21 +20,8 @@ const ROOT = __dirname;
 const DATA = path.join(ROOT, 'portable', 'data');
 const LOGS = path.join(DATA, 'logs');
 
-// ── port: must match app.js (port.txt → deterministic hash) ────────────────
-function fnv1a(s) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = (h * 0x01000193) >>> 0; }
-  return h >>> 0;
-}
-function computePort() { return 41000 + (fnv1a(String(process.env.HOME || ROOT)) % 2000); }
-function readPort() {
-  try {
-    const p = parseInt(fs.readFileSync(path.join(DATA, 'port.txt'), 'utf8').trim(), 10);
-    if (p > 1024 && p < 65536) return p;
-  } catch { /* not booted yet */ }
-  return computePort();
-}
-const PORT = readPort();
+const { readEnv, resolvePort } = require('./portable/config.cjs');
+const PORT = resolvePort(ROOT, process.env, readEnv(ROOT));
 
 // ── public base path (e.g. /jinx-harness when installed in a subfolder) ──────
 const SCRIPT_NAME = process.env.SCRIPT_NAME || '/index.cgi';
@@ -73,17 +60,21 @@ function bootDaemon() {
   return new Promise((resolve) => {
     try { fs.mkdirSync(LOGS, { recursive: true }); } catch {}
     const out = fs.openSync(path.join(LOGS, 'cgi-boot.log'), 'a');
+    // CGI headers, cookies and the request URL belong to this request only.
+    const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
+      !/^(HTTP_|REQUEST_|QUERY_STRING$|CONTENT_|REMOTE_|REDIRECT_|SCRIPT_)/.test(k)));
     const child = spawn(process.execPath, [path.join(ROOT, 'app.js')], {
       cwd: ROOT,
       detached: true,               // setsid → survives CGI teardown
       stdio: ['ignore', out, out],
       env: {
-        ...process.env,
+        ...hostEnv,
         PORTABLE_PORT: String(PORT),
         PORTABLE_BASE_PATH: BASE,
         JINX_GATEWAY: '1',
       },
     });
+    fs.closeSync(out);
     child.unref();
     log('boot: spawned pid=' + child.pid + ' port=' + PORT + ' base=' + (BASE || '/'));
     resolve();
@@ -103,10 +94,6 @@ async function ensureDaemon() {
   return h; // still dead
 }
 
-function readSetupKey() {
-  try { return fs.readFileSync(path.join(DATA, 'setup-key.txt'), 'utf8').trim() || null; } catch { return null; }
-}
-
 // ── CGI response helpers ────────────────────────────────────────────────────
 function cgiOut(status, headers, body) {
   let head = 'Status: ' + status + '\r\n';
@@ -122,7 +109,12 @@ function html(status, body) {
 function proxy() {
   return new Promise((resolve) => {
     const headers = {};
-    for (const k of ['content-type', 'authorization', 'cookie', 'user-agent', 'accept', 'accept-language', 'x-requested-with']) {
+    if (process.env.CONTENT_TYPE) headers['content-type'] = process.env.CONTENT_TYPE;
+    for (const k of [
+      'content-type', 'authorization', 'cookie', 'user-agent', 'accept', 'accept-language', 'x-requested-with',
+      'x-jinx-setup-key', 'x-telegram-bot-api-secret-token', 'x-heartbeat-token', 'x-jinx-token', 'x-webhook-token',
+      'x-hub-signature-256', 'x-webhook-signature-256', 'x-jinx-signature'
+    ]) {
       const v = process.env['HTTP_' + k.toUpperCase().replace(/-/g, '_')];
       if (v) headers[k] = v;
     }
@@ -158,11 +150,24 @@ function proxy() {
       req.end();
     };
 
-    if (CONTENT_LENGTH > 0) {
-      const chunks = []; let n = 0;
-      process.stdin.on('data', (c) => { n += c.length; if (n <= 16 * 1024 * 1024) chunks.push(c); });
-      process.stdin.on('end', () => send(Buffer.concat(chunks)));
-      process.stdin.on('error', () => send(Buffer.alloc(0)));
+    // Never proxy a truncated request as a whole, authenticated payload.
+    const limit = 16 * 1024 * 1024;
+    if (CONTENT_LENGTH > limit) {
+      cgiOut(413, {}, 'payload too large');
+      resolve();
+    } else if (CONTENT_LENGTH > 0) {
+      const chunks = [];
+      let n = 0;
+      process.stdin.on('data', (chunk) => {
+        n += chunk.length;
+        if (n <= CONTENT_LENGTH) chunks.push(chunk);
+      });
+      process.stdin.on('end', () => {
+        if (n === CONTENT_LENGTH) return send(Buffer.concat(chunks));
+        cgiOut(400, {}, 'incomplete request');
+        resolve();
+      });
+      process.stdin.on('error', () => { cgiOut(400, {}, 'read failed'); resolve(); });
     } else {
       send(Buffer.alloc(0));
     }
@@ -194,10 +199,8 @@ function errPage(msg) {
       const u = new URL(REQUEST_URI, 'http://localhost');
       const p = u.pathname;
       const isRoot = p === (BASE || '/') || p === (BASE || '/') + '/' || p === SCRIPT_NAME;
-      const isSetup = p === (BASE ? BASE + '/setup' : '/setup');
-      if (!u.searchParams.get('k') && (isRoot || isSetup)) {
-        const key = readSetupKey();
-        res_redirect((BASE || '') + '/setup' + (key ? '?k=' + key : ''));
+      if (isRoot) {
+        res_redirect((BASE || '') + '/setup');
         return;
       }
     }

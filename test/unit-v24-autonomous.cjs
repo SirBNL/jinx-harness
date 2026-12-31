@@ -515,9 +515,10 @@ async function check(name, fn) {
     const appPort = 19800 + Math.floor(Math.random() * 900);
 
     const child = spawn(process.execPath, [path.join(ROOT, 'dist', 'portable.cjs')], {
-      cwd: ROOT,
+      cwd: tmpDir,
       env: {
-        ...process.env,
+        PATH: process.env.PATH,
+        JINX_MCP_OFF: '1',
         BOT_TOKEN: '123456:MOCK_TOKEN',
         JINX_API_KEY: 'sk-mock-key',
         JINX_BASE_URL: `http://127.0.0.1:${tgPort}`,

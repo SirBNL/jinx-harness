@@ -47,11 +47,18 @@ async function main() {
   installCrashGuard();
   const dbPath = cfg.JINX_PORTABLE_DB || defaultDbPath();
   installFileLogger(path.join(path.dirname(dbPath), "logs"));
-  installSingleInstance(dbPath);
+  if (!installSingleInstance(dbPath)) {
+    console.log("[portable] another instance is still alive — skipping this boot");
+    process.exit(0);
+  }
   installMaxLife(cfg.PORTABLE_MAX_LIFE_MS);
   const db = await openDatabase(dbPath);
   console.log(`[portable] database (${db.engine}) \u2192 ${dbPath}`);
   applyMigrations(db, MIGRATIONS);
+  // Startup has exclusive ownership. A previous process may have died
+  // after a tool call, so record an interrupted event without replaying it.
+  db.prepare("UPDATE autonomous_events SET status='failed', result_note='interrupted', processed_at=? WHERE status='processing'")
+    .run(Math.floor(Date.now() / 1000));
   try { JinxSec.applyMigrations(db); } catch (e) { console.error("[jinx-sec] migrations failed:", e && e.message ? e.message : e); }
   try { JinxSec.applyMigrationsV3(db); } catch (e) { console.error("[jinx-sec] v3 migrations failed:", e && e.message ? e.message : e); }
   const d1 = makeD1(db);

@@ -3,7 +3,7 @@
 import { botMembershipIn, ensureManageable, knownChannels, liveAuthorityStillValid, resolveChatRef, userAuthorityOver } from "../lib/channels.js";
 import { getAdminId } from "../lib/settings.js";
 import { premiumMap, resolveSlot } from "../lib/slots.js";
-import { answerWidgetQuery, deleteMessage, editMessageText, editMessageWidgetData, editSharedWidgetData, getChat, pinChatMessage, sendMessage, sendWidget, setChatDescription, setChatTitle, unpinAllChatMessages, unpinChatMessage } from "../lib/tg.js";
+import { deleteMessage, editMessageText, editMessageWidgetData, editSharedWidgetData, getChat, pinChatMessage, sendMessage, sendWidget, setChatDescription, setChatTitle, unpinAllChatMessages, unpinChatMessage } from "../lib/tg.js";
 import { upsertChat } from "../lib/users.js";
 import { escHtml } from "../lib/util.js";
 import { getWidgetTemplate, templateCatalog } from "../lib/widget-templates.js";
@@ -503,9 +503,20 @@ var tgTools = [
     handler: async (ctx, args) => {
       const id = String(args.widget_query_id || "");
       if (!id) return { error: "widget_query_id required \u2014 it is in the [widget] event" };
-      const data = args.data != null ? String(args.data).slice(0, 1024) : void 0;
+      let data;
+      if (args.data != null) {
+        data = "";
+        let bytes = 0;
+        for (const char of String(args.data)) {
+          bytes += Buffer.byteLength(char);
+          if (bytes > 1024) break;
+          data += char;
+        }
+      }
       try {
-        await answerWidgetQuery(ctx.env, id, data);
+        if (!await ctx.answerWidget?.(id, data)) {
+          return { answered: false, error: "No matching unanswered widget query in this turn." };
+        }
         return { answered: true };
       } catch (e) {
         const m = e instanceof Error ? e.message : String(e);

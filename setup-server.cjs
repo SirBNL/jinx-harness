@@ -14,7 +14,7 @@
 //   POST /setup/api/list-models     {baseUrl, apiKey}
 //   POST /setup/api/test-provider   {baseUrl, apiKey, model}
 //   POST /setup/api/finish          {…full config…}
-//  POSTs require ?k=<setupKey> when running behind the CGI gateway.
+//  POSTs require the one-time key from portable/data/setup-key.txt.
 // ═══════════════════════════════════════════════════════════════════════════
 'use strict';
 
@@ -32,23 +32,11 @@ try {
 
 const TG = (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/+$/, '');
 
-function start({ port, root, setupKey }) {
+function start({ port, root, hostEnv = process.env }) {
   const dataDir = path.join(root, 'portable', 'data');
   const keyFile = path.join(dataDir, 'setup-key.txt');
-  let key = null;
-  if (setupKey) {
-    try {
-      key = fs.readFileSync(keyFile, 'utf8').trim();
-      if (!key) throw new Error('empty');
-    } catch {
-      key = crypto.randomBytes(24).toString('hex');
-    }
-    try {
-      fs.mkdirSync(dataDir, { recursive: true });
-      fs.writeFileSync(keyFile, key + '\n', { mode: 0o600 });
-    } catch { /* best-effort */ }
-  }
-
+  const key = crypto.randomBytes(24).toString('hex');
+  let configured = false;
   const base = (process.env.PORTABLE_BASE_PATH || '').replace(/\/+$/, '');
 
   const server = http.createServer((req, res) => {
@@ -62,7 +50,18 @@ function start({ port, root, setupKey }) {
     });
   });
   server.listen(port, '127.0.0.1', () => {
-    console.log('[jinx-harness] setup wizard → http://127.0.0.1:' + port + (base || '') + '/setup' + (key ? '?k=' + key : ''));
+    // Only the process that owns the listener may publish a new key.
+    // Replace legacy keys, which could have appeared in old HTTP logs.
+    fs.mkdirSync(dataDir, { recursive: true });
+    const temp = keyFile + '.' + crypto.randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(temp, key + '\n', { mode: 0o600, flag: 'wx' });
+      fs.renameSync(temp, keyFile);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
+    console.log('[jinx-harness] read the setup key in portable/data/setup-key.txt');
+    console.log('[jinx-harness] setup wizard → http://127.0.0.1:' + port + (base || '') + '/setup');
   });
   server.on('error', (e) => {
     console.error('[jinx-harness] setup server cannot bind port ' + port + ': ' + e.message);
@@ -73,6 +72,9 @@ function start({ port, root, setupKey }) {
 
   // ── routing ──────────────────────────────────────────────────────────────
   async function handle(req, res) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
     const u = new URL(req.url, 'http://localhost');
     let p = u.pathname;
     if (base) {
@@ -85,13 +87,13 @@ function start({ port, root, setupKey }) {
     if (req.method === 'GET' && p === '/health') {
       json(res, 200, {
         name: 'Jinx Harness (setup)', status: 'setup-required', mode: 'setup',
-        version: '9.3.0-oss', pid: process.pid,
+        version: require('./package.json').version, pid: process.pid,
       });
       return;
     }
     if (req.method === 'GET' && (p === '/' || p === '')) {
       res.statusCode = 302;
-      res.setHeader('Location', base + '/setup' + (key ? '?k=' + key : ''));
+      res.setHeader('Location', base + '/setup');
       res.end();
       return;
     }
@@ -102,7 +104,11 @@ function start({ port, root, setupKey }) {
       return;
     }
     if (req.method === 'POST' && p.startsWith('/setup/api/')) {
-      if (key && u.searchParams.get('k') !== key) { json(res, 403, { ok: false, error: 'bad setup key' }); return; }
+      if (configured) { json(res, 409, { ok: false, error: 'Setup already completed' }); return; }
+      if (req.headers['x-jinx-setup-key'] !== key) {
+        json(res, 403, { ok: false, error: 'Enter the current key from portable/data/setup-key.txt' });
+        return;
+      }
       const body = await readJson(req);
       const action = p.slice('/setup/api/'.length);
       const out = await api(action, body || {});
@@ -180,6 +186,7 @@ function start({ port, root, setupKey }) {
 
   // ── write config + schedule restart ──────────────────────────────────────
   function finish(b) {
+    if (configured) return { code: 409, body: { ok: false, error: 'Setup already completed' } };
     const v = {
       BOT_TOKEN: String(b.botToken || '').trim(),
       ADMIN_ID: String(b.adminId || '').trim(),
@@ -191,22 +198,25 @@ function start({ port, root, setupKey }) {
       JINX_MAKER_NAME: String(b.makerName || '').trim(),
       TIMEZONE: String(b.timezone || '').trim() || 'UTC',
       DEFAULT_LANG: String(b.lang || '').trim() === 'fa' ? 'fa' : 'en',
-      WEBHOOK_SECRET: crypto.randomBytes(32).toString('hex'),
+      WEBHOOK_SECRET: hostEnv.WEBHOOK_SECRET || crypto.randomBytes(32).toString('hex'),
       PORTABLE_PORT: String(port),
     };
+    if (!require('./portable/config.cjs').hasPanelSecret(v.WEBHOOK_SECRET)) {
+      return { body: { ok: false, error: 'Replace WEBHOOK_SECRET in the hosting environment' } };
+    }
     if (base) v.PORTABLE_BASE_PATH = base;
     if (String(b.persona || '').trim()) v.JINX_PERSONA = String(b.persona).trim();
 
     if (!/^\d+:[\w-]{20,}$/.test(v.BOT_TOKEN)) return { body: { ok: false, error: 'Telegram token is missing or malformed' } };
     if (!v.ADMIN_ID || !/^\d{3,}$/.test(v.ADMIN_ID)) return { body: { ok: false, error: 'Admin Telegram ID is required (digits only — use the Detect button)' } };
-    if (!v.JINX_API_KEY || v.JINX_API_KEY.length < 8) return { body: { ok: false, error: 'AI API key is missing/too short' } };
+    if (!v.JINX_API_KEY) return { body: { ok: false, error: 'AI API key is missing' } };
     if (!/^https?:\/\//.test(v.JINX_BASE_URL)) return { body: { ok: false, error: 'AI base URL must start with http(s)://' } };
     if (!v.JINX_MODEL) return { body: { ok: false, error: 'Model name is required' } };
 
-    const q = (s) => (/^[\w.:@\/+,#!%^&*()\[\]{}<>'"~=;? -]*$/.test(s) && !/\s/.test(s) ? s : JSON.stringify(s));
+    const q = (s) => JSON.stringify(s);
     const lines = [
       '# Jinx Harness configuration — created by the setup wizard ' + new Date().toISOString(),
-      '# Admin panel: /admin?t=' + v.WEBHOOK_SECRET,
+      '# Admin panel: /admin?t=<WEBHOOK_SECRET>',
       'BOT_TOKEN=' + q(v.BOT_TOKEN),
       'ADMIN_ID=' + q(v.ADMIN_ID),
       '',
@@ -224,7 +234,7 @@ function start({ port, root, setupKey }) {
       v.JINX_PERSONA ? 'JINX_PERSONA=' + q(v.JINX_PERSONA) : '# JINX_PERSONA=full custom system prompt (optional)',
       '',
       '# Panel/auth',
-      'WEBHOOK_SECRET=' + q(v.WEBHOOK_SECRET),
+      hostEnv.WEBHOOK_SECRET ? '# WEBHOOK_SECRET supplied by hosting environment' : 'WEBHOOK_SECRET=' + q(v.WEBHOOK_SECRET),
       'PORTABLE_PORT=' + q(v.PORTABLE_PORT),
       base ? 'PORTABLE_BASE_PATH=' + q(base) : '# PORTABLE_BASE_PATH=/subdir (set automatically in CGI mode)',
       '',
@@ -235,12 +245,30 @@ function start({ port, root, setupKey }) {
       '# JINX_EXA_KEY=',
       '# JINX_SEARXNG_URLS=',
     ];
+    // Keep optional file settings when finishing a partially configured install.
+    const previous = require('./portable/config.cjs').readEnv(root);
+    for (const [name, value] of Object.entries(previous)) {
+      if (!Object.hasOwn(v, name) && !['JINX_PERSONA', 'PORTABLE_BASE_PATH'].includes(name)) {
+        lines.push(name + '=' + q(value));
+      }
+    }
     fs.mkdirSync(path.join(root, 'portable'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'portable', '.env'), lines.join('\n') + '\n', { mode: 0o600 });
+    const file = path.join(root, 'portable', '.env');
+    const temp = file + '.' + crypto.randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(temp, lines.join('\n') + '\n', { mode: 0o600, flag: 'wx' });
+      fs.renameSync(temp, file);
+      configured = true;
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
     try { fs.rmSync(keyFile, { force: true }); } catch {} // setup key consumed
     console.log('[jinx-harness] configuration saved — restarting into full mode');
 
-    const adminUrl = (base || '') + '/admin?t=' + v.WEBHOOK_SECRET;
+    const adminUrl = (base || '') + '/admin' + (hostEnv.WEBHOOK_SECRET ? '' : '?t=' + v.WEBHOOK_SECRET);
+    // Do not pass an old partial .env back to app.js as higher-priority
+    // environment overrides after the wizard replaces it.
+    const childEnv = { ...hostEnv, PORTABLE_PORT: String(port), PORTABLE_BASE_PATH: base || '' };
     setTimeout(() => {
       try { server.close(); } catch {}
       try {
@@ -250,14 +278,14 @@ function start({ port, root, setupKey }) {
         const out = fs.openSync(path.join(logs, 'bot-' + new Date().toISOString().slice(0, 10) + '.log'), 'a');
         const child = spawn(process.execPath, [path.join(root, 'app.js')], {
           cwd: root, detached: true, stdio: ['ignore', out, out],
-          env: { ...process.env, PORTABLE_PORT: String(port), PORTABLE_BASE_PATH: base || '' },
+          env: childEnv,
         });
         child.unref();
       } catch (e) { console.error('[setup] restart spawn failed:', e && e.message); }
       setTimeout(() => process.exit(0), 500);
     }, 600);
 
-    return { body: { ok: true, adminUrl, secret: v.WEBHOOK_SECRET, brand: v.JINX_BRAND_NAME } };
+    return { body: { ok: true, adminUrl, secret: hostEnv.WEBHOOK_SECRET ? '' : v.WEBHOOK_SECRET, brand: v.JINX_BRAND_NAME } };
   }
 }
 
@@ -340,10 +368,15 @@ footer{color:var(--mut);font-size:12px;margin-top:26px;text-align:center}
 
 <div id="wizard">
 <div class="card">
+  <label id="l-setup-key" for="setup-key">One-time setup key</label>
+  <div class="hint" id="t-setup-key"></div>
+  <input id="setup-key" type="password" dir="ltr" autocomplete="off" placeholder="portable/data/setup-key.txt">
+</div>
+<div class="card">
   <h2><span class="stepn">1</span><span id="t-s1">Telegram bot</span></h2>
   <div class="hint" id="t-s1h">Create a bot with @BotFather → /newbot, then paste the token here.</div>
   <label id="l-token">Bot token</label>
-  <input id="token" placeholder="123456789:AAF…">
+  <input id="token" type="password" placeholder="123456789:AAF…">
   <div class="msg" id="m-token"></div>
   <label id="l-admin">Your Telegram user ID</label>
   <div class="row">
@@ -402,11 +435,10 @@ footer{color:var(--mut);font-size:12px;margin-top:26px;text-align:center}
 <footer>Jinx Harness · open source (MIT) · after setup: <span dir="ltr">/admin?t=…</span> · reset = delete <span dir="ltr">portable/.env</span></footer>
 </div>
 <script>
-const K = new URLSearchParams(location.search).get('k') || '';
 const $ = (id) => document.getElementById(id);
 const say = (id, ok, text) => { const m = $(id); m.className = 'msg ' + (ok ? 'ok' : 'err'); m.textContent = text; };
-const api = (action, body) => fetch('setup/api/' + action + (K ? '?k=' + encodeURIComponent(K) : ''), {
-  method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body||{})
+const api = (action, body) => fetch('setup/api/' + action, {
+  method: 'POST', headers: {'Content-Type':'application/json', 'X-Jinx-Setup-Key': $('setup-key').value.trim()}, body: JSON.stringify(body||{})
 }).then(r => r.json()).catch(e => ({ok:false, error:String(e)}));
 
 const L = {
@@ -439,6 +471,10 @@ let lang = (navigator.language||'').toLowerCase().startsWith('fa') ? 'fa' : 'en'
 function applyLang(){
   document.documentElement.lang = lang; document.documentElement.dir = lang==='fa' ? 'rtl' : 'ltr';
   const t = L[lang];
+  $('l-setup-key').textContent = lang==='fa' ? 'کلید یک‌بارمصرف نصب' : 'One-time setup key';
+  $('t-setup-key').textContent = lang==='fa'
+    ? 'در فایل‌منیجر هاست، محتوای فایل portable/data/setup-key.txt را کپی کن. با هر بار راه‌اندازی مجدد، کلید عوض می‌شود.'
+    : 'Copy the contents of portable/data/setup-key.txt from your hosting file manager. The key changes on each restart.';
   for (const [id, k] of [['t-title','title'],['t-sub','sub'],['t-s1','s1'],['t-s1h','s1h'],['l-token','token'],['l-admin','admin'],['t-adminh','adminh'],['t-detect','detect'],['t-s2','s2'],['t-s2h','s2h'],['l-base','base'],['l-key','key'],['l-model','model'],['t-loadm','loadm'],['t-test','test'],['t-s3','s3'],['t-s3h','s3h'],['l-brand','brand'],['l-maker','maker'],['l-tz','tz'],['l-lang','lang'],['l-persona','persona'],['t-s4','s4'],['t-s4h','s4h'],['t-create','create'],['t-done','done'],['t-donehint','donehint']])
     { const el = $(id); if (el) el.textContent = t[k]; }
   $('btn-en').className = lang==='en' ? 'on' : ''; $('btn-fa').className = lang==='fa' ? 'on' : '';
@@ -496,14 +532,17 @@ async function finish(){
   $('wizard').style.display = 'none';
   const c = $('done-card'); c.style.display = '';
   $('done-body').innerHTML =
-    '<div class="secret">Admin panel token: ' + r.secret + '</div>' +
+    '<div class="secret">' + (r.secret ? 'Admin panel token: ' + r.secret :
+      (lang==='fa' ? 'توکن پنل از WEBHOOK_SECRET هاست خوانده می‌شود.' : 'Use WEBHOOK_SECRET from your hosting environment.')) + '</div>' +
     '<p class="hint">' + (lang==='fa'
       ? 'چند ثانیه صبر کن تا ایجنت بالا بیاید، بعد پنل مدیریت را باز کن:'
       : 'Wait a few seconds for the agent to boot, then open the admin panel:') + '</p>' +
-    '<p class="center"><a class="btn" style="text-decoration:none" href="' + r.adminUrl + '">📊 ' + (lang==='fa'?'پنل مدیریت':'Admin panel') + '</a></p>' +
+    '<p class="center"><a id="open-panel" class="btn" style="text-decoration:none">📊 ' + (lang==='fa'?'پنل مدیریت':'Admin panel') + '</a></p>' +
     '<p class="hint center">' + (lang==='fa'
       ? 'برای پایداری ۲۴/۷ یک کرون هر ۵ دقیقه بگذار (راهنما در README).'
       : 'For 24/7 reliability add a 5-minute cron (see README).') + '</p>';
+  $('open-panel').href = r.adminUrl;
+  $('setup-key').value = '';
 }
 </script>
 </body>

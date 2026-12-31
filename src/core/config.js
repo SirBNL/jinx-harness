@@ -1,6 +1,7 @@
 // Jinx Harness v2.3 — Centralized Runtime Configuration & Environment Builder
 // Single source of truth for env parsing, defaults, boot validation, and safe diagnostics.
 
+import bootstrap from "../../portable/config.cjs";
 import { ConfigError, redactObject } from "./errors.js";
 
 const RUNTIME_VERSION = "2.6.0";
@@ -9,7 +10,7 @@ const ENGINE_VERSION = "9.6.1-oss";
 const PORTABLE_DEFAULTS = Object.freeze({
   TIMEZONE: "Asia/Tehran",
   DEFAULT_LANG: "fa",
-  WEBHOOK_SECRET: "portable-local",
+  WEBHOOK_SECRET: "",
   PORTABLE_PORT: 8788,
   JINX_BACKUP_KEEP: 7,
   // Portable runtime has no Cloudflare subrequest/CPU ceilings
@@ -25,6 +26,11 @@ const PASSTHROUGH_KEYS = Object.freeze([
   "JINX_MEDIA_BOT_ID",
   "JINX_MEDIA_PROTOCOL",
   "JINX_TOOL_ROUTING",
+  "JINX_IDLE_TIMEOUT_MS",
+  "JINX_CALL_TIMEOUT_MS",
+  "JINX_TOTAL_HARD_MS",
+  "JINX_HEARTBEAT_MIN_GAP_MS",
+  "JINX_COMPACT_KB",
   "JINX_API_KEY",
   "ADMIN_ID",
   "JINX_BASE_URL",
@@ -59,6 +65,7 @@ const PASSTHROUGH_KEYS = Object.freeze([
   "JINX_BG_DAILY_TOKEN_CAP",
   "JINX_HEARTBEAT_TOKEN",
   "PORTABLE_PUBLIC_URL",
+  "PORTABLE_WEBHOOK_URL",
   "GITHUB_TOKEN"
 ]);
 
@@ -85,13 +92,18 @@ function strEnv(value, fallback = "") {
 function validateBootConfig(cfg) {
   const missing = [];
   if (!strEnv(cfg?.BOT_TOKEN)) missing.push("BOT_TOKEN");
-  if (!strEnv(cfg?.JINX_API_KEY) && !strEnv(cfg?.JINX_API_KEYS)) missing.push("JINX_API_KEY");
+  if (!bootstrap.providerKey(cfg || {})) missing.push("JINX_API_KEY");
   const warnings = [];
   if (strEnv(cfg?.PORTABLE_MODE) === "webhook" && !strEnv(cfg?.PORTABLE_WEBHOOK_URL)) {
     missing.push("PORTABLE_WEBHOOK_URL");
   }
-  if (!strEnv(cfg?.WEBHOOK_SECRET) || cfg?.WEBHOOK_SECRET === "portable-local") {
-    warnings.push("WEBHOOK_SECRET is using the default local value; set a random secret for public hosting.");
+  const secret = strEnv(cfg?.WEBHOOK_SECRET);
+  if (!bootstrap.hasPanelSecret(secret)) {
+    missing.push("WEBHOOK_SECRET (set a unique random value)");
+  } else if (cfg.PORTABLE_MODE === "webhook" && !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {
+    missing.push("WEBHOOK_SECRET (Telegram accepts 1–256 letters, digits, _ or -)");
+  } else if (secret.length < 16) {
+    warnings.push("WEBHOOK_SECRET is short. Use a long random value for public hosting.");
   }
   if (cfg?.JINX_ADMIN_ALL_CHATS === "1") {
     warnings.push("JINX_ADMIN_ALL_CHATS=1 is enabled (admin bypasses channel ownership checks).");
@@ -101,7 +113,7 @@ function validateBootConfig(cfg) {
     missing,
     warnings,
     errorMessage: missing.length
-      ? `\n[portable] Missing required configuration: ${missing.join(", ")}.\n  Open the setup page in your browser (https://your-site/this-folder/),\n  or create portable/.env manually:\n    BOT_TOKEN=123456:ABC...\n    JINX_API_KEY=sk-...\n    JINX_BASE_URL=https://api.openai.com/v1\n    JINX_MODEL=gpt-4o-mini\n`
+      ? `\n[portable] Missing required configuration: ${missing.join(", ")}.\n  Open the setup page in your browser (https://your-site/this-folder/),\n  or create portable/.env manually:\n    BOT_TOKEN=123456:ABC...\n    JINX_API_KEY=sk-...\n    JINX_BASE_URL=https://api.openai.com/v1\n    JINX_MODEL=gpt-4o-mini\n    WEBHOOK_SECRET=<random secret>\n`
       : ""
   };
 }
@@ -130,10 +142,7 @@ function buildRuntimeEnv(cfg, { d1 } = {}) {
   for (const key of PASSTHROUGH_KEYS) {
     if (cfg[key] !== void 0) env[key] = cfg[key];
   }
-  if (!env.JINX_API_KEY && env.JINX_API_KEYS) {
-    const firstKey = String(env.JINX_API_KEYS).split(",").map((s) => s.trim()).find(Boolean);
-    if (firstKey) env.JINX_API_KEY = firstKey;
-  }
+  env.JINX_API_KEY = bootstrap.providerKey(cfg);
   return env;
 }
 

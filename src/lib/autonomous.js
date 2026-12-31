@@ -4,6 +4,9 @@
 // circuit breaker, background token budget guard, and shared-hosting heartbeat.
 
 import crypto from "node:crypto";
+import { evaluateAccess } from "../core/access.js";
+import { getSnapshot } from "./settings.js";
+import { tokensUsedToday } from "./tokens.js";
 import { computeNext, getLocalClock, isRecurring, parseHHMM } from "./schedule.js";
 import { logEvent, notifyAdmin } from "./log.js";
 import { readCappedText, safeFetch } from "./safefetch.js";
@@ -494,18 +497,7 @@ async function checkBackgroundTokenBudget(env, userId) {
   const prefs = await getAutonomyPrefs(env, userId);
   const cap = prefs.daily_bg_token_cap;
   if (!cap || cap <= 0) return { ok: true, used: 0, cap: 0, remaining: Infinity };
-  const since = now() - 86400;
-  let used = 0;
-  try {
-    const r = await env.DB.prepare(
-      `SELECT COALESCE(SUM(total_tokens), 0) AS total
-       FROM token_usage
-       WHERE user_id = ? AND ts >= ? AND source IN ('job','autonomous','watcher','webhook','mission','digest')`
-    ).bind(userId, since).first();
-    used = Number(r?.total) || 0;
-  } catch {
-    used = 0;
-  }
+  const used = await tokensUsedToday(env, userId, true);
   return {
     ok: used < cap,
     used,
@@ -532,6 +524,9 @@ async function createWatcher(env, opts) {
   const kind = String(opts.kind || "url").toLowerCase().trim();
   if (!VALID_WATCHER_KINDS.has(kind)) {
     return { ok: false, error: `Invalid watcher kind "${kind}". Use: url, rss, json, uptime, webhook.` };
+  }
+  if (kind === "webhook" && (!opts.userId || opts.chatId !== opts.userId)) {
+    return { ok: false, error: "Create a webhook in your private chat to keep its secret private." };
   }
   const targetUrl = String(opts.targetUrl || opts.url || "").trim();
   if (kind !== "webhook") {
@@ -597,13 +592,9 @@ async function listWatchers(env, { userId, chatId, includeDisabled = true, isAdm
   await ensureAutonomousSchema(env);
   let sql = "SELECT * FROM watchers WHERE 1=1";
   const params = [];
-  if (!isAdmin && chatId) {
-    sql += " AND chat_id = ?";
-    params.push(chatId);
-  } else if (!isAdmin && userId) {
-    sql += " AND user_id = ?";
-    params.push(userId);
-  }
+  if (!chatId || (!userId && !isAdmin)) return [];
+  sql += " AND chat_id = ? AND (? = 1 OR user_id = ?)";
+  params.push(chatId, isAdmin ? 1 : 0, userId ?? null);
   if (!includeDisabled) sql += " AND enabled = 1";
   sql += " ORDER BY created_at DESC LIMIT 40";
   const r = await env.DB.prepare(sql).bind(...params).all();
@@ -619,16 +610,16 @@ async function toggleWatcher(env, id, enabled, { userId, chatId, isAdmin = false
          backoff_until = CASE WHEN ? = 1 THEN 0 ELSE backoff_until END,
          next_check_at = CASE WHEN ? = 1 AND kind != 'webhook' THEN ? ELSE next_check_at END,
          updated_at = ?
-     WHERE id = ? AND (? = 1 OR user_id = ? OR chat_id = ?)`
-  ).bind(enabled ? 1 : 0, enabled ? null : reason, enabled ? 1 : 0, enabled ? 1 : 0, enabled ? 1 : 0, t, t, id, isAdmin ? 1 : 0, userId || 0, chatId || 0).run();
+     WHERE id = ? AND chat_id = ? AND (? = 1 OR user_id = ?)`
+  ).bind(enabled ? 1 : 0, enabled ? null : reason, enabled ? 1 : 0, enabled ? 1 : 0, enabled ? 1 : 0, t, t, id, chatId ?? null, isAdmin ? 1 : 0, userId ?? null).run();
   return { ok: !!r.meta?.changes, id, enabled: !!enabled };
 }
 
 async function deleteWatcher(env, id, { userId, chatId, isAdmin = false } = {}) {
   await ensureAutonomousSchema(env);
   const r = await env.DB.prepare(
-    "DELETE FROM watchers WHERE id = ? AND (? = 1 OR user_id = ? OR chat_id = ?)"
-  ).bind(id, isAdmin ? 1 : 0, userId || 0, chatId || 0).run();
+    "DELETE FROM watchers WHERE id = ? AND chat_id = ? AND (? = 1 OR user_id = ?)"
+  ).bind(id, chatId ?? null, isAdmin ? 1 : 0, userId ?? null).run();
   return { ok: !!r.meta?.changes, id };
 }
 
@@ -648,6 +639,8 @@ async function createMission(env, opts) {
   const id = randomId("m");
   const expiresAt = opts.durationDays ? t + Math.round(Number(opts.durationDays) * 86400) : (opts.expiresAt || null);
   const maxRunsPerDay = Math.max(1, Math.min(48, Number(opts.maxRunsPerDay) || 12));
+  const initialState = JSON.stringify(opts.initialState || {});
+  if (initialState.length > 16000) return { ok: false, error: "Mission state exceeds 16000 characters." };
 
   await env.DB.prepare(
     `INSERT INTO missions (
@@ -661,7 +654,7 @@ async function createMission(env, opts) {
     title,
     goal,
     JSON.stringify(schedule),
-    JSON.stringify(opts.initialState || {}),
+    initialState,
     Math.max(1, Math.min(10, Number(opts.priority) || 5)),
     maxRunsPerDay,
     nextRunAt,
@@ -690,13 +683,9 @@ async function listMissions(env, { userId, chatId, includeFinished = false, isAd
   await ensureAutonomousSchema(env);
   let sql = "SELECT * FROM missions WHERE 1=1";
   const params = [];
-  if (!isAdmin && chatId) {
-    sql += " AND chat_id = ?";
-    params.push(chatId);
-  } else if (!isAdmin && userId) {
-    sql += " AND user_id = ?";
-    params.push(userId);
-  }
+  if (!chatId || (!userId && !isAdmin)) return [];
+  sql += " AND chat_id = ? AND (? = 1 OR user_id = ?)";
+  params.push(chatId, isAdmin ? 1 : 0, userId ?? null);
   if (!includeFinished) sql += " AND status IN ('active','paused')";
   sql += " ORDER BY priority DESC, updated_at DESC LIMIT 30";
   const r = await env.DB.prepare(sql).bind(...params).all();
@@ -714,22 +703,30 @@ async function updateMissionStatus(env, id, status, { userId, chatId, isAdmin = 
      SET status = ?, consecutive_errors = CASE WHEN ? = 'active' THEN 0 ELSE consecutive_errors END,
          next_run_at = CASE WHEN ? = 'active' AND next_run_at < ? THEN ? ELSE next_run_at END,
          updated_at = ?
-     WHERE id = ? AND (? = 1 OR user_id = ? OR chat_id = ?)`
-  ).bind(status, status, status, t, t, t, id, isAdmin ? 1 : 0, userId || 0, chatId || 0).run();
+     WHERE id = ? AND chat_id = ? AND (? = 1 OR user_id = ?)`
+  ).bind(status, status, status, t, t, t, id, chatId ?? null, isAdmin ? 1 : 0, userId ?? null).run();
   return { ok: !!r.meta?.changes, id, status };
 }
 
 async function updateMissionState(env, id, patch, { userId, chatId, isAdmin = false } = {}) {
   await ensureAutonomousSchema(env);
-  const row = await env.DB.prepare(
-    "SELECT id, state_json FROM missions WHERE id = ? AND (? = 1 OR user_id = ? OR chat_id = ?)"
-  ).bind(id, isAdmin ? 1 : 0, userId || 0, chatId || 0).first();
-  if (!row) return { ok: false, error: `Mission ${id} not found or access denied.` };
-  const prev = jsonTry(row.state_json, {});
-  const next = patch && typeof patch === "object" && !Array.isArray(patch) ? { ...prev, ...patch } : prev;
-  const serialized = JSON.stringify(next).slice(0, 16000);
-  await env.DB.prepare("UPDATE missions SET state_json = ?, updated_at = ? WHERE id = ?").bind(serialized, now(), id).run();
-  return { ok: true, id, state: next };
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return { ok: false, error: "Expected a state object." };
+  // Merge against the exact version read. Concurrent patches must not
+  // silently overwrite each other or leave truncated JSON on disk.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const row = await env.DB.prepare(
+      "SELECT state_json FROM missions WHERE id=? AND chat_id=? AND (?=1 OR user_id=?)"
+    ).bind(id, chatId ?? null, isAdmin ? 1 : 0, userId ?? null).first();
+    if (!row) return { ok: false, error: `Mission ${id} not found or access denied.` };
+    const next = { ...jsonTry(row.state_json, {}), ...patch };
+    const serialized = JSON.stringify(next);
+    if (serialized.length > 16000) return { ok: false, error: "Mission state exceeds 16000 characters." };
+    const saved = await env.DB.prepare(
+      "UPDATE missions SET state_json=?, updated_at=? WHERE id=? AND state_json=?"
+    ).bind(serialized, now(), id, row.state_json).run();
+    if (saved.meta.changes) return { ok: true, id, state: next };
+  }
+  return { ok: false, error: "Mission state changed concurrently. Retry the update." };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -908,11 +905,11 @@ async function recordWatcherFailure(env, watcher, errMsg) {
   const t = now();
   const tripped = errs >= MAX_CONSECUTIVE_ERRORS;
   const backoffSec = computeBackoffSec(watcher.interval_sec, errs);
-  await env.DB.prepare(
+  const saved = await env.DB.prepare(
     `UPDATE watchers
      SET consecutive_errors = ?, last_error = ?, backoff_until = ?,
          next_check_at = ?, enabled = ?, paused_reason = ?, updated_at = ?
-     WHERE id = ?`
+     WHERE id = ? AND enabled=1 AND next_check_at=?`
   ).bind(
     errs,
     String(errMsg || "unknown error").slice(0, 300),
@@ -921,8 +918,9 @@ async function recordWatcherFailure(env, watcher, errMsg) {
     tripped ? 0 : 1,
     tripped ? `Circuit breaker tripped after ${errs} consecutive errors: ${String(errMsg).slice(0, 140)}` : null,
     t,
-    watcher.id
+    watcher.id, watcher.next_check_at
   ).run();
+  if (!saved.meta.changes) return { skipped: true };
 
   if (tripped) {
     void logEvent(env, { type: "watcher_circuit_open", actor: watcher.user_id, detail: { id: watcher.id, errors: errs, error: String(errMsg).slice(0, 160) } });
@@ -1067,7 +1065,7 @@ async function ingestWebhook(env, watcherId, { rawBody = "", headers = {}, query
 //  INTELLIGENT AGENT WAKE-UP, QUIET HOURS DEFERRAL & DAILY DIGEST
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function enqueueDigestItem(env, { userId, chatId, sourceLabel, title, body, urgency = "normal" }) {
+async function enqueueDigestItem(env, { userId, chatId, sourceLabel = "", title = "", body = "", urgency = "normal" }) {
   await ensureAutonomousSchema(env);
   await env.DB.prepare(
     "INSERT INTO digest_queue (user_id, chat_id, source_label, title, body, urgency, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
@@ -1078,9 +1076,19 @@ async function enqueueDigestItem(env, { userId, chatId, sourceLabel, title, body
 // concurrent heartbeat/webhook ticks share the same in-flight destination.
 const digestRuns = new WeakMap();
 
+async function backgroundAllowed(env, userId, chatId) {
+  const { config: cfg, admin_id } = await getSnapshot(env);
+  if (chatId < 0 && cfg.group_mode === "off") return false;
+  const gate = await evaluateAccess(env, {
+    user: { id: userId }, chat: { id: chatId }, cfg, admin: userId === admin_id
+  });
+  return gate.allowed;
+}
+
 async function flushDigestForUser(env, userId, chatId, { force = false } = {}) {
   await ensureAutonomousSchema(env);
   const target = chatId || userId;
+  if (!await backgroundAllowed(env, userId, target)) return { flushed: 0 };
   const key = `digest:last:${userId}:${target}`;
   const db = env.DB.schemaIdentity ?? env.DB;
   if (!digestRuns.has(db)) digestRuns.set(db, new Set());
@@ -1137,12 +1145,20 @@ async function flushDigestForUser(env, userId, chatId, { force = false } = {}) {
   }
 }
 
+const digestCursors = new WeakMap();
 async function flushDueDigests(env) {
   await ensureAutonomousSchema(env);
   const t = now();
+  // Advance even when an entire page is quiet, disabled or already sent
+  // today. A fixed LIMIT otherwise starves every later chat indefinitely.
+  const db = env.DB.schemaIdentity ?? env.DB;
+  const cursor = digestCursors.get(db);
   const rows = await env.DB.prepare(
-    "SELECT DISTINCT user_id, chat_id FROM digest_queue WHERE flushed_at IS NULL LIMIT 20"
-  ).all();
+    `SELECT DISTINCT user_id, chat_id FROM digest_queue WHERE flushed_at IS NULL
+     ${cursor ? "AND (user_id,chat_id) > (?,?)" : ""} ORDER BY user_id,chat_id LIMIT 20`
+  ).bind(...(cursor ? [cursor.user_id, cursor.chat_id] : [])).all();
+  if (rows.results.length === 20) digestCursors.set(db, rows.results.at(-1));
+  else digestCursors.delete(db);
   let totalFlushed = 0;
   for (const row of rows.results || []) {
     const prefs = await getAutonomyPrefs(env, row.user_id, row.chat_id);
@@ -1168,6 +1184,11 @@ async function flushDueDigests(env) {
 async function processAutonomousEvent(env, ev, { agentRunner = defaultAgentRunner } = {}) {
   await ensureAutonomousSchema(env);
   const t = now();
+  if (!await backgroundAllowed(env, ev.user_id, ev.chat_id)) {
+    await env.DB.prepare("UPDATE autonomous_events SET status='failed', result_note='access_denied', processed_at=? WHERE id=?")
+      .bind(t, ev.id).run();
+    return { outcome: "failed" };
+  }
   const prefs = await getAutonomyPrefs(env, ev.user_id, ev.chat_id);
   const inQuiet = ev.urgency !== "urgent" && isInQuietHours(t, prefs.timezone, prefs.quiet_start, prefs.quiet_end);
 
@@ -1218,15 +1239,21 @@ async function processAutonomousEvent(env, ev, { agentRunner = defaultAgentRunne
     maxIterationsOverride: 5
   });
 
-  if (res?.silent || isSilentAgentReply(res?.finalText)) {
+  if (!res?.ok || res.deliveryFailed || res.stopped) {
+    const reason = res?.error || (res?.stopped ? "stopped" : "delivery_failed");
+    await env.DB.prepare("UPDATE autonomous_events SET status='failed', result_note=?, processed_at=? WHERE id=?")
+      .bind(String(reason).slice(0, 200), now(), ev.id).run();
+    return { outcome: "failed" };
+  }
+  if (res.silent || isSilentAgentReply(res.finalText)) {
     await env.DB.prepare("UPDATE autonomous_events SET status = 'silent', result_note = 'agent_suppressed', processed_at = ? WHERE id = ?")
       .bind(now(), ev.id).run();
     return { outcome: "silent" };
   }
 
-  await env.DB.prepare("UPDATE autonomous_events SET status = ?, result_note = ?, processed_at = ? WHERE id = ?")
-    .bind(res?.ok ? "delivered" : "failed", String(res?.error || "ok").slice(0, 200), now(), ev.id).run();
-  return { outcome: res?.ok ? "delivered" : "failed" };
+  await env.DB.prepare("UPDATE autonomous_events SET status='delivered', result_note='ok', processed_at=? WHERE id=?")
+    .bind(now(), ev.id).run();
+  return { outcome: "delivered" };
 }
 
 /**
@@ -1240,6 +1267,11 @@ async function runMissionStep(env, mission, { agentRunner = defaultAgentRunner }
     return { outcome: "expired" };
   }
 
+  if (!await backgroundAllowed(env, mission.user_id, mission.chat_id)) {
+    await env.DB.prepare("UPDATE missions SET next_run_at=?, updated_at=? WHERE id=? AND status='active' AND next_run_at=?")
+      .bind(t + 300, t, mission.id, mission.next_run_at).run();
+    return { outcome: "access_deferred" };
+  }
   const prefs = await getAutonomyPrefs(env, mission.user_id, mission.chat_id);
   const { dayKey } = getLocalClock(t, prefs.timezone);
   const runsToday = mission.last_run_day === dayKey ? Number(mission.runs_today || 0) : 0;
@@ -1290,7 +1322,7 @@ async function runMissionStep(env, mission, { agentRunner = defaultAgentRunner }
       jobGoal: missionPrompt,
       maxIterationsOverride: 8
     });
-    if (res?.ok) {
+    if (res?.ok && !res.deliveryFailed && !res.stopped) {
       await env.DB.prepare("UPDATE missions SET consecutive_errors = 0, last_error = NULL, updated_at = ? WHERE id = ?").bind(now(), mission.id).run();
       return { outcome: res.silent ? "silent" : "delivered" };
     }
@@ -1356,17 +1388,18 @@ async function autonomousTick(env, opts = {}) {
         "UPDATE watchers SET next_check_at = ?, last_checked_at = ? WHERE id = ? AND enabled = 1 AND next_check_at <= ? AND backoff_until <= ?"
       ).bind(nextAt, checkedAt, w.id, t0, t0).run();
       if (!claim.meta?.changes) return;
+      if (!await backgroundAllowed(env, w.user_id, w.chat_id)) return;
       stats.watchersChecked++;
       try {
         const res = await checkWatcher(env, w, { fetcher });
         const tNow = now();
-        await env.DB.prepare(
+        const saved = await env.DB.prepare(
           `UPDATE watchers
            SET consecutive_errors = 0, last_error = NULL, backoff_until = 0,
                last_hash = ?, last_value = ?, config_json = ?,
                last_triggered_at = CASE WHEN ? = 1 THEN ? ELSE last_triggered_at END,
                trigger_count = trigger_count + ?, updated_at = ?
-           WHERE id = ?`
+           WHERE id = ? AND enabled=1 AND next_check_at=?`
         ).bind(
           res.newHash || w.last_hash,
           truncate(res.newValue ?? "", 1000),
@@ -1375,10 +1408,10 @@ async function autonomousTick(env, opts = {}) {
           tNow,
           res.triggered ? 1 : 0,
           tNow,
-          w.id
+          w.id, nextAt
         ).run();
 
-        if (res.triggered) {
+        if (saved.meta.changes && res.triggered) {
           stats.watchersTriggered++;
           await enqueueAutonomousEvent(env, {
             sourceType: "watcher",
@@ -1394,7 +1427,7 @@ async function autonomousTick(env, opts = {}) {
         }
       } catch (e) {
         stats.watchersFailed++;
-        await recordWatcherFailure(env, w, e instanceof Error ? e.message : String(e));
+        await recordWatcherFailure(env, { ...w, next_check_at: nextAt }, e instanceof Error ? e.message : String(e));
       }
     }));
   }

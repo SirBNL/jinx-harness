@@ -7,6 +7,9 @@ var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __esm = (fn, res) => function __init() {
   return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
 };
+var __commonJS = (cb, mod) => function __require() {
+  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+};
 var __export = (target, all) => {
   for (var name in all)
     __defProp(target, name, { get: all[name], enumerable: true });
@@ -245,7 +248,8 @@ async function callRaw(env, method, payload) {
   const res = await fetch(`${apiBase(env)}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(45e3)
   });
   const json = await res.json().catch(() => ({}));
   if (!json?.ok) {
@@ -280,7 +284,7 @@ async function tgUpload(env, method, params, file) {
     new Blob([file.data], { type: file.mime || "application/octet-stream" }),
     file.name
   );
-  const res = await fetch(`${apiBase(env)}/${method}`, { method: "POST", body: form });
+  const res = await fetch(`${apiBase(env)}/${method}`, { method: "POST", body: form, signal: AbortSignal.timeout(12e4) });
   const json = await res.json().catch(() => ({}));
   if (!json?.ok) throw new TgError(json?.description ?? `HTTP ${res.status}`, json?.error_code ?? res.status, json?.parameters?.retry_after);
   return json.result;
@@ -810,6 +814,7 @@ function deepMerge(base, patch) {
   return out;
 }
 function bustCache() {
+  cacheVersion++;
   cache = null;
 }
 async function readRow(env, key) {
@@ -817,7 +822,9 @@ async function readRow(env, key) {
   return r?.value ?? null;
 }
 async function getSnapshot(env) {
-  if (cache && Date.now() - cache.at < TTL_MS) return cache.snap;
+  const db = env.DB.schemaIdentity ?? env.DB;
+  if (cache?.db === db && Date.now() - cache.at < TTL_MS) return cache.snap;
+  const version = cacheVersion;
   const [cfgRaw, adminRaw, pendRaw] = await Promise.all([
     readRow(env, "config"),
     readRow(env, "admin_id"),
@@ -831,7 +838,7 @@ async function getSnapshot(env) {
     admin_id: envAdmin ?? jsonTry(adminRaw, null),
     pending_admin: pendRaw ? jsonTry(pendRaw, null) : null
   };
-  cache = { at: Date.now(), snap };
+  if (version === cacheVersion) cache = { db, at: Date.now(), snap };
   return snap;
 }
 async function getConfig(env) {
@@ -859,13 +866,20 @@ async function claimAdminId(env, id) {
   return !!r.meta.changes;
 }
 async function saveConfig(env, patch) {
-  const cur = jsonTry(await readRow(env, "config"), {});
-  const next = deepMerge(cur, patch);
-  await env.DB.prepare(
-    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-  ).bind("config", JSON.stringify(next)).run();
-  bustCache();
-  return jsonTry(JSON.stringify(next), defaultSettings(env));
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const raw = await readRow(env, "config");
+    const next = deepMerge(jsonTry(raw, {}) || {}, patch);
+    const value = JSON.stringify(next);
+    const saved = await env.DB.prepare(
+      `INSERT INTO settings (key,value) VALUES ('config',?)
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS ?`
+    ).bind(value, raw).run();
+    if (saved.meta.changes) {
+      bustCache();
+      return JSON.parse(value);
+    }
+  }
+  throw new Error("Settings changed concurrently. Retry the update.");
 }
 async function getPendingAdmin(env) {
   return (await getSnapshot(env)).pending_admin;
@@ -889,7 +903,7 @@ async function isCancelled(env, chatId) {
 async function clearCancellation(env, chatId) {
   await env.DB.prepare("DELETE FROM counters WHERE key = ?").bind(`cancel:${chatId}`).run();
 }
-var conversationStyle, presentationAndTools, honesty, DEFAULT_PERSONA, SOCIAL_PERSONA, TTL_MS, cache;
+var conversationStyle, presentationAndTools, honesty, DEFAULT_PERSONA, SOCIAL_PERSONA, TTL_MS, cache, cacheVersion;
 var init_settings = __esm({
   "src/lib/settings.js"() {
     init_util();
@@ -970,6 +984,7 @@ TOOLS
     SOCIAL_PERSONA = process.env.JINX_PERSONA || [conversationStyle, honesty].join("\n\n");
     TTL_MS = 1e4;
     cache = null;
+    cacheVersion = 0;
   }
 });
 
@@ -1143,7 +1158,8 @@ function redactSecrets(input) {
   return s;
 }
 function redactObject(obj, depth = 0) {
-  if (depth > 6 || obj == null) return obj;
+  if (obj == null) return obj;
+  if (depth > 6) return "[TRUNCATED]";
   if (typeof obj === "string") return redactSecrets(obj);
   if (typeof obj !== "object") return obj;
   if (Array.isArray(obj)) return obj.map((v) => redactObject(v, depth + 1));
@@ -1162,7 +1178,7 @@ var init_errors = __esm({
   "src/core/errors.js"() {
     SECRET_PATTERNS = [
       // Telegram Bot Token: 123456789:AAH... (including /bot123456789:AAH... URLs)
-      { re: /(bot)?(\d{7,12}:[A-Za-z0-9_-]{20,64})\b/g, mask: (_m, prefix, tok) => (prefix || "") + tok.slice(0, 6) + ":***[REDACTED]" },
+      { re: /(bot)?(\d{5,12}:[A-Za-z0-9_-]{20,64})(?![A-Za-z0-9_-])/g, mask: (_m, prefix, tok) => (prefix || "") + tok.slice(0, 6) + ":***[REDACTED]" },
       // OpenAI / Anthropic / OpenRouter / DeepSeek / Groq style keys
       { re: /\b(sk-[A-Za-z0-9_-]{16,})\b/g, mask: (m) => m.slice(0, 6) + "\u2026[REDACTED]" },
       { re: /\b(gsk_[A-Za-z0-9_-]{16,})\b/g, mask: () => "gsk_\u2026[REDACTED]" },
@@ -1171,7 +1187,7 @@ var init_errors = __esm({
       // Authorization Bearer headers
       { re: /(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, mask: (_m, p1) => p1 + "[REDACTED]" },
       // Common query param tokens (?t=..., &api_key=..., &token=...)
-      { re: /([?&](?:t|token|api_key|key|secret)=)([^&\s]{8,})/gi, mask: (_m, p1) => p1 + "[REDACTED]" }
+      { re: /([?&](?:t|k|token|api_key|key|secret|access_token|refresh_token|code|state)=)([^&\s]+)/gi, mask: (_m, p1) => p1 + "[REDACTED]" }
     ];
   }
 });
@@ -3512,6 +3528,250 @@ var init_web = __esm({
   }
 });
 
+// portable/config.cjs
+var require_config = __commonJS({
+  "portable/config.cjs"(exports2, module2) {
+    "use strict";
+    var fs2 = require("node:fs");
+    var path3 = require("node:path");
+    function readEnv(root) {
+      let file;
+      try {
+        file = fs2.readFileSync(path3.join(root, "portable", ".env"), "utf8");
+      } catch (error) {
+        if (error.code === "ENOENT") return {};
+        throw error;
+      }
+      const values = /* @__PURE__ */ Object.create(null);
+      for (const line of file.split(/\r?\n/)) {
+        const match = /^\s*([\w.-]+)\s*=\s*(.*)$/.exec(line);
+        if (!match) continue;
+        const key = match[1];
+        let value = match[2].trim();
+        if (value.startsWith('"') && value.endsWith('"')) {
+          try {
+            value = JSON.parse(value);
+          } catch {
+            value = value.slice(1, -1);
+          }
+        } else if (value.startsWith("'") && value.endsWith("'")) {
+          value = value.slice(1, -1);
+        }
+        values[key] = value;
+      }
+      return values;
+    }
+    function resolvePort(root, env, file) {
+      const raw = env.PORTABLE_PORT || env.PORT || file.PORTABLE_PORT;
+      if (raw) {
+        const port = Number(raw);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new Error("PORTABLE_PORT must be an integer from 1 to 65535");
+        }
+        return port;
+      }
+      try {
+        const saved = Number(fs2.readFileSync(path3.join(root, "portable", "data", "port.txt"), "utf8").trim());
+        if (Number.isInteger(saved) && saved > 1024 && saved < 65536) return saved;
+      } catch {
+      }
+      let hash = 2166136261;
+      const home = String(env.HOME || root);
+      for (let i = 0; i < home.length; i++) {
+        hash ^= home.charCodeAt(i);
+        hash = hash * 16777619 >>> 0;
+      }
+      return 41e3 + hash % 2e3;
+    }
+    function providerKey(env) {
+      return env.JINX_API_KEY?.trim() || env.JINX_API_KEYS?.split(",").map((s) => s.trim()).find(Boolean) || "";
+    }
+    function hasPanelSecret(value) {
+      const secret = String(value || "").trim();
+      return !!secret && secret !== "portable-local" && secret !== "change-me-to-a-long-random-string";
+    }
+    module2.exports = { readEnv, resolvePort, providerKey, hasPanelSecret };
+  }
+});
+
+// src/core/config.js
+function intEnv(value, fallback, { min = -Infinity, max = Infinity } = {}) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+function boolEnv(value, fallback = false) {
+  if (value === void 0 || value === null || value === "") return fallback;
+  const s = String(value).trim().toLowerCase();
+  if (["1", "true", "yes", "on"].includes(s)) return true;
+  if (["0", "false", "no", "off"].includes(s)) return false;
+  return fallback;
+}
+function strEnv(value, fallback = "") {
+  if (typeof value !== "string") return fallback;
+  const t = value.trim();
+  return t || fallback;
+}
+function validateBootConfig(cfg) {
+  const missing = [];
+  if (!strEnv(cfg?.BOT_TOKEN)) missing.push("BOT_TOKEN");
+  if (!import_config.default.providerKey(cfg || {})) missing.push("JINX_API_KEY");
+  const warnings = [];
+  if (strEnv(cfg?.PORTABLE_MODE) === "webhook" && !strEnv(cfg?.PORTABLE_WEBHOOK_URL)) {
+    missing.push("PORTABLE_WEBHOOK_URL");
+  }
+  const secret = strEnv(cfg?.WEBHOOK_SECRET);
+  if (!import_config.default.hasPanelSecret(secret)) {
+    missing.push("WEBHOOK_SECRET (set a unique random value)");
+  } else if (cfg.PORTABLE_MODE === "webhook" && !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {
+    missing.push("WEBHOOK_SECRET (Telegram accepts 1\u2013256 letters, digits, _ or -)");
+  } else if (secret.length < 16) {
+    warnings.push("WEBHOOK_SECRET is short. Use a long random value for public hosting.");
+  }
+  if (cfg?.JINX_ADMIN_ALL_CHATS === "1") {
+    warnings.push("JINX_ADMIN_ALL_CHATS=1 is enabled (admin bypasses channel ownership checks).");
+  }
+  return {
+    ok: missing.length === 0,
+    missing,
+    warnings,
+    errorMessage: missing.length ? `
+[portable] Missing required configuration: ${missing.join(", ")}.
+  Open the setup page in your browser (https://your-site/this-folder/),
+  or create portable/.env manually:
+    BOT_TOKEN=123456:ABC...
+    JINX_API_KEY=sk-...
+    JINX_BASE_URL=https://api.openai.com/v1
+    JINX_MODEL=gpt-4o-mini
+    WEBHOOK_SECRET=<random secret>
+` : ""
+  };
+}
+function buildRuntimeEnv(cfg, { d1 } = {}) {
+  const env = {
+    DB: d1,
+    ENGINE: void 0,
+    CHAT_WORKER: void 0,
+    WEBHOOK_SECRET: strEnv(cfg.WEBHOOK_SECRET, PORTABLE_DEFAULTS.WEBHOOK_SECRET),
+    TIMEZONE: strEnv(cfg.TIMEZONE, PORTABLE_DEFAULTS.TIMEZONE),
+    DEFAULT_LANG: strEnv(cfg.DEFAULT_LANG, PORTABLE_DEFAULTS.DEFAULT_LANG),
+    JINX_RUN_DEADLINE_MS: strEnv(cfg.JINX_RUN_DEADLINE_MS, PORTABLE_DEFAULTS.JINX_RUN_DEADLINE_MS),
+    JINX_GUARD_MS: strEnv(cfg.JINX_GUARD_MS, PORTABLE_DEFAULTS.JINX_GUARD_MS),
+    JINX_CHECKPOINT_MS: strEnv(cfg.JINX_CHECKPOINT_MS, PORTABLE_DEFAULTS.JINX_CHECKPOINT_MS),
+    JINX_SUBREQ_LIMIT: strEnv(cfg.JINX_SUBREQ_LIMIT, PORTABLE_DEFAULTS.JINX_SUBREQ_LIMIT)
+  };
+  for (const key of PASSTHROUGH_KEYS) {
+    if (cfg[key] !== void 0) env[key] = cfg[key];
+  }
+  env.JINX_API_KEY = import_config.default.providerKey(cfg);
+  return env;
+}
+function safeConfigSummary(cfg) {
+  return redactObject({
+    version: RUNTIME_VERSION,
+    engine: ENGINE_VERSION,
+    mode: cfg?.PORTABLE_MODE === "webhook" ? "webhook" : "poll",
+    port: intEnv(cfg?.PORTABLE_PORT, PORTABLE_DEFAULTS.PORTABLE_PORT, { min: 1, max: 65535 }),
+    timezone: strEnv(cfg?.TIMEZONE, PORTABLE_DEFAULTS.TIMEZONE),
+    lang: strEnv(cfg?.DEFAULT_LANG, PORTABLE_DEFAULTS.DEFAULT_LANG),
+    baseUrl: strEnv(cfg?.JINX_BASE_URL, "https://api.openai.com/v1"),
+    model: strEnv(cfg?.JINX_MODEL, ""),
+    contextWindowOverride: cfg?.JINX_CONTEXT_WINDOW ? intEnv(cfg.JINX_CONTEXT_WINDOW, 0) : null,
+    hasFallbackProvider: Boolean(cfg?.JINX_FALLBACK_URL && cfg?.JINX_FALLBACK_MODEL && cfg?.JINX_FALLBACK_KEY),
+    keyPoolSize: cfg?.JINX_API_KEYS ? String(cfg.JINX_API_KEYS).split(",").map((s) => s.trim()).filter(Boolean).length : cfg?.JINX_API_KEY ? 1 : 0,
+    adminClaimLocked: Boolean(strEnv(cfg?.ADMIN_CLAIM_TOKEN)),
+    adminAllChats: boolEnv(cfg?.JINX_ADMIN_ALL_CHATS, false)
+  });
+}
+function activeProviderOf(cfg) {
+  try {
+    const pv = cfg && cfg.providers;
+    if (!pv || !Array.isArray(pv.list) || !pv.activeId) return null;
+    const p = pv.list.find((x) => x && x.id === pv.activeId);
+    if (!p || !p.baseUrl || !p.apiKey) return null;
+    return {
+      baseUrl: String(p.baseUrl).replace(/\/+$/, ""),
+      apiKey: String(p.apiKey),
+      model: p.model ? String(p.model) : null,
+      name: p.name ? String(p.name) : ""
+    };
+  } catch {
+    return null;
+  }
+}
+var import_config, RUNTIME_VERSION, ENGINE_VERSION, PORTABLE_DEFAULTS, PASSTHROUGH_KEYS;
+var init_config = __esm({
+  "src/core/config.js"() {
+    import_config = __toESM(require_config(), 1);
+    init_errors();
+    RUNTIME_VERSION = "2.6.0";
+    ENGINE_VERSION = "9.6.1-oss";
+    PORTABLE_DEFAULTS = Object.freeze({
+      TIMEZONE: "Asia/Tehran",
+      DEFAULT_LANG: "fa",
+      WEBHOOK_SECRET: "",
+      PORTABLE_PORT: 8788,
+      JINX_BACKUP_KEEP: 7,
+      // Portable runtime has no Cloudflare subrequest/CPU ceilings
+      JINX_RUN_DEADLINE_MS: "21600000",
+      // 6h per agent run
+      JINX_GUARD_MS: "21600000",
+      // 6h poison guard
+      JINX_CHECKPOINT_MS: "1800000",
+      // 30m crash-resume checkpoints
+      JINX_SUBREQ_LIMIT: "1000000"
+    });
+    PASSTHROUGH_KEYS = Object.freeze([
+      "BOT_TOKEN",
+      "JINX_MEDIA_BOT",
+      "JINX_MEDIA_BOT_ID",
+      "JINX_MEDIA_PROTOCOL",
+      "JINX_TOOL_ROUTING",
+      "JINX_IDLE_TIMEOUT_MS",
+      "JINX_CALL_TIMEOUT_MS",
+      "JINX_TOTAL_HARD_MS",
+      "JINX_HEARTBEAT_MIN_GAP_MS",
+      "JINX_COMPACT_KB",
+      "JINX_API_KEY",
+      "ADMIN_ID",
+      "JINX_BASE_URL",
+      "JINX_MODEL",
+      "TELEGRAM_API_BASE",
+      "JINX_SSRF_ALLOW_PRIVATE",
+      "JINX_ADMIN_ALL_CHATS",
+      "ADMIN_CLAIM_TOKEN",
+      "JINX_LIVE_AUTH_TTL_MS",
+      "JINX_SEARXNG_URLS",
+      "JINX_TAVILY_KEY",
+      "JINX_SERPER_KEY",
+      "JINX_BRAVE_KEY",
+      "JINX_EXA_KEY",
+      "JINX_FALLBACK_URL",
+      "JINX_FALLBACK_MODEL",
+      "JINX_FALLBACK_KEY",
+      "JINX_API_KEYS",
+      "JINX_ALIAS",
+      "GOOGLE_CLIENT_ID",
+      "GOOGLE_CLIENT_SECRET",
+      "GOOGLE_TOKEN_KEY",
+      "OAUTH_REDIRECT_URI",
+      "JINX_APPROVAL_TIMEOUT_MS",
+      "JINX_DEFAULT_MODE",
+      "JINX_RENDER_URL",
+      "JINX_RENDER_KEY",
+      "JINX_CONTEXT_WINDOW",
+      "JINX_BRAND_NAME",
+      "JINX_LOG_LEVEL",
+      "JINX_DAILY_TOKEN_CAP",
+      "JINX_BG_DAILY_TOKEN_CAP",
+      "JINX_HEARTBEAT_TOKEN",
+      "PORTABLE_PUBLIC_URL",
+      "PORTABLE_WEBHOOK_URL",
+      "GITHUB_TOKEN"
+    ]);
+  }
+});
+
 // src/ai/client.js
 var client_exports = {};
 __export(client_exports, {
@@ -3558,7 +3818,7 @@ function mayContainThink(s) {
   return /<think|<reasoning/i.test(s) || /^\s*</.test(s);
 }
 function endpoint(env, p) {
-  return (p && p.baseUrl || env.JINX_BASE_URL || "https://api.openai.com/v1") + "/chat/completions";
+  return (p?.baseUrl || env.JINX_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "") + "/chat/completions";
 }
 function fallbackProvider(env) {
   const url = env.JINX_FALLBACK_URL;
@@ -3586,17 +3846,6 @@ function timeouts(env) {
 function jinxAliasOf(env) {
   const a = env && env.JINX_ALIAS;
   return typeof a === "string" && a.trim() ? a.trim() : env && env.JINX_MODEL || "AI";
-}
-function activeProviderOf(cfg) {
-  try {
-    const pv = cfg && cfg.providers;
-    if (!pv || !Array.isArray(pv.list) || !pv.activeId) return null;
-    const p = pv.list.find((x) => x && x.id === pv.activeId);
-    if (!p || !p.baseUrl || !p.apiKey) return null;
-    return { baseUrl: String(p.baseUrl).replace(/\/+$/, ""), apiKey: String(p.apiKey), model: p.model ? String(p.model) : null, name: p.name ? String(p.name) : "" };
-  } catch {
-    return null;
-  }
 }
 function providerListOf(cfg) {
   const pv = cfg && cfg.providers;
@@ -3670,7 +3919,7 @@ function jinxPoolKeys(env) {
   if (!raw.trim()) return [];
   if (JINX_KEY_POOL.cfg !== raw) {
     JINX_KEY_POOL.cfg = raw;
-    JINX_KEY_POOL.keys = raw.split(",").map((k) => k.trim()).filter(Boolean).map((key, idx) => ({ key, idx, cooldownUntil: 0, errorCount: 0, lastUsedAt: 0 }));
+    JINX_KEY_POOL.keys = [...new Set(raw.split(",").map((k) => k.trim()).filter(Boolean))].map((key, idx) => ({ key, idx, cooldownUntil: 0, errorCount: 0, lastUsedAt: 0 }));
   }
   return JINX_KEY_POOL.keys;
 }
@@ -3756,7 +4005,8 @@ function assembleToolCalls(pieces) {
 async function guardedFetch(env, req, body, opts, p) {
   const { idleMs, totalMs, hardMs } = timeouts(env);
   const startedAt = Date.now();
-  const hardAt = req.deadlineAt && req.deadlineAt > startedAt + 1e3 ? req.deadlineAt : startedAt + hardMs;
+  const hardAt = Math.min(req.deadlineAt || Infinity, startedAt + hardMs);
+  if (hardAt <= startedAt) throw new StreamFailure("total", "Model call deadline already expired");
   const ac = new AbortController();
   let reason = null;
   const fail = (fallbackKind, why, partial = "") => {
@@ -3829,10 +4079,8 @@ async function guardedFetch(env, req, body, opts, p) {
 }
 async function streamOnce(env, body, req, p) {
   const { res, done, poke, fail } = await guardedFetch(env, req, body, { idle: true }, p);
-  if (!res.ok || !res.body) {
-    done();
-    const txt = await res.text().catch(() => "");
-    throw new ProviderError(res.status, txt || "no body");
+  if (!res.ok || !res.body || /^application\/json\b/i.test(res.headers.get("content-type") || "")) {
+    return readCompletion(res, req, done, fail);
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -3913,48 +4161,49 @@ async function streamOnce(env, body, req, p) {
     if (choice?.finish_reason) acc.finish = choice.finish_reason;
     if (json?.usage) acc.usage = json.usage;
   };
+  let complete = false;
+  function readLine(line) {
+    if (!line.startsWith("data:")) return;
+    const payload = line.slice(5).trim();
+    if (payload === "[DONE]") {
+      complete = true;
+      return;
+    }
+    if (!payload) return;
+    let chunk;
+    try {
+      chunk = JSON.parse(payload);
+    } catch {
+      throw new Error("Invalid JSON in model stream");
+    }
+    handleChunk(chunk);
+  }
   try {
-    for (; ; ) {
-      const { done: rdrDone, value } = await reader.read();
-      if (rdrDone) break;
+    while (!complete) {
+      const { done: eof, value } = await reader.read();
+      if (eof) {
+        readLine((buf + decoder.decode()).trim());
+        break;
+      }
       poke();
       buf += decoder.decode(value, { stream: true });
       let nl;
-      while ((nl = buf.indexOf("\n")) !== -1) {
-        const line = buf.slice(0, nl).trim();
+      while (!complete && (nl = buf.indexOf("\n")) !== -1) {
+        readLine(buf.slice(0, nl).trim());
         buf = buf.slice(nl + 1);
-        if (!line.startsWith("data:")) continue;
-        const payload = line.slice(5).trim();
-        if (payload === "[DONE]") continue;
-        try {
-          handleChunk(JSON.parse(payload));
-        } catch (e) {
-          if (e instanceof ProviderError) throw e;
-        }
       }
     }
-    if (buf.trim().startsWith("data:")) {
-      const payload = buf.trim().slice(5).trim();
-      if (payload && payload !== "[DONE]") {
-        try {
-          handleChunk(JSON.parse(payload));
-        } catch (e) {
-          if (e instanceof ProviderError) throw e;
-        }
-      }
-    }
+    if (!acc.finish && !complete) throw new Error("Model stream ended before completion");
+    if (!acc.finish && !acc.content && !toolPieces.size) throw new Error("Empty model stream");
   } catch (e) {
-    const partial = acc.cleanContent;
-    if (e instanceof ProviderError) {
-      done();
-      throw e;
-    }
-    done();
-    if (req.signal?.aborted) throw e;
+    if (e instanceof ProviderError || req.signal?.aborted) throw e;
     const why = e instanceof Error ? e.message : String(e);
-    throw fail("network", `Stream died mid-generation: ${why}`, partial);
+    throw fail("network", `Stream died mid-generation: ${why}`, acc.cleanContent);
+  } finally {
+    done();
+    void reader.cancel().catch(() => {
+    });
   }
-  done();
   acc.reasoning = reasoning.toArray();
   acc.toolCalls = assembleToolCalls(toolPieces);
   const message = {
@@ -3967,6 +4216,9 @@ async function streamOnce(env, body, req, p) {
 }
 async function once(env, body, req, p) {
   const { res, done, fail } = await guardedFetch(env, req, body, { idle: false }, p);
+  return readCompletion(res, req, done, fail);
+}
+async function readCompletion(res, req, done, fail) {
   let txt;
   try {
     txt = await res.text();
@@ -4015,40 +4267,38 @@ async function chat(env, req, model) {
     const out = req.stream ? await streamOnce(env, body, req, p) : await once(env, body, req, p);
     return { ...out, model: usedModel || mdl };
   };
-  const pool = prov ? [] : jinxPoolOrder(env);
-  if (pool.length) {
-    let lastErr = null;
-    for (let i = 0; i < Math.min(pool.length, 6); i++) {
-      const cand = pool[i];
+  const primary = async () => {
+    if (prov || !jinxPoolKeys(env).length) return run(prov, mdl);
+    const pool = jinxPoolOrder(env);
+    let lastErr;
+    for (const cand of pool.slice(0, 6)) {
       cand.lastUsedAt = Date.now();
       try {
-        return await run({ apiKey: cand.key }, mdl);
+        const result = await run({ apiKey: cand.key }, mdl);
+        cand.errorCount = 0;
+        return result;
       } catch (e) {
-        if (req.signal?.aborted || !failoverable(e)) throw e;
-        if (jinxPoolClientError(e)) throw e;
+        if (req.signal?.aborted || !failoverable(e) || jinxPoolClientError(e)) throw e;
         jinxPoolFail(env, cand, e);
         lastErr = e;
-        console.warn(`[jinx] pool key #${cand.idx + 1} failed (${e instanceof Error ? e.message.slice(0, 140) : String(e)}) \u2014 rotating to the next key`);
+        console.warn(`[jinx] pool key #${cand.idx + 1} unavailable (${e.status || e.kind})`);
       }
     }
-    throw lastErr;
-  }
-  const pp = prov ? { baseUrl: prov.baseUrl, apiKey: prov.apiKey } : null;
+    throw lastErr ?? new ProviderError(429, "All provider keys are cooling down");
+  };
   try {
-    return await run(pp, mdl);
+    return await primary();
   } catch (e) {
     const fb = fallbackProvider(env);
-    if (!fb || req.signal?.aborted || !failoverable(e)) throw e;
-    if (pp && fb.baseUrl === pp.baseUrl) throw e;
-    console.warn(
-      `[jinx] primary model provider failed (${e instanceof Error ? e.message.slice(0, 200) : e}) \u2014 failing over to ${fb.model} @ ${fb.baseUrl}`
-    );
+    if (!fb || req.signal?.aborted || !failoverable(e) || jinxPoolClientError(e)) throw e;
+    if (fb.baseUrl === (prov?.baseUrl || env.JINX_BASE_URL || "").replace(/\/+$/, "") && fb.model === mdl && (fb.apiKey === (prov?.apiKey || env.JINX_API_KEY) || !prov && jinxPoolKeys(env).some((k) => k.key === fb.apiKey))) throw e;
+    console.warn(`[jinx] primary provider unavailable (${e.status || e.kind}), trying fallback model`);
     const fbBody = buildBody(env, reqWithoutImages(req), fb.model);
     try {
       const fbOut = req.stream ? await streamOnce(env, fbBody, req, fb) : await once(env, fbBody, req, fb);
       return { ...fbOut, model: fb.model };
     } catch (e2) {
-      if (e2.filtered) throw e2;
+      if (e2.filtered || req.signal?.aborted) throw e2;
       if (e instanceof StreamFailure && e2 instanceof StreamFailure) {
         throw e2.partial.length > e.partial.length ? e2 : e;
       }
@@ -4059,6 +4309,7 @@ async function chat(env, req, model) {
 var PROV_MODELS_CACHE, PROV_CAPS_CACHE, JINX_KEY_POOL, repairToolHistory, ProviderError, StreamFailure, THINK_IDX, RCONTENT_IDX, RSTRING_IDX, PAIRED_THINK, PARTIAL_THINK, ReasoningSink;
 var init_client = __esm({
   "src/ai/client.js"() {
+    init_config();
     init_tg();
     PROV_MODELS_CACHE = {};
     PROV_CAPS_CACHE = {};
@@ -9072,9 +9323,18 @@ var init_slots = __esm({
 });
 
 // src/lib/tokens.js
+async function tokensUsedToday(env, userId, background) {
+  const filter = background ? "IN" : "NOT IN";
+  const row = await env.DB.prepare(
+    `SELECT COALESCE(SUM(total_tokens),0) AS total FROM token_usage
+     WHERE user_id=? AND ts>=? AND source ${filter} (${BACKGROUND_SOURCES.map(() => "?").join(",")})`
+  ).bind(userId, now() - 86400, ...BACKGROUND_SOURCES).first();
+  return Number(row?.total) || 0;
+}
 async function ensureTokenTables(env) {
   if (!env?.DB) return false;
-  if (schemaReadyDbs.has(env.DB)) return true;
+  const identity = env.DB.schemaIdentity ?? env.DB;
+  if (schemaReadyDbs.has(identity)) return true;
   try {
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS token_usage (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -9108,7 +9368,7 @@ async function ensureTokenTables(env) {
       fill_pct_before REAL NOT NULL DEFAULT 0,
       messages_compacted INTEGER NOT NULL DEFAULT 0
     )`).run();
-    schemaReadyDbs.add(env.DB);
+    schemaReadyDbs.add(identity);
     return true;
   } catch {
     return false;
@@ -9726,11 +9986,12 @@ async function renderAdminTokensReport(env, opts = {}) {
     replyMarkup: { inline_keyboard: kb }
   };
 }
-var RANGES, schemaReadyDbs;
+var BACKGROUND_SOURCES, RANGES, schemaReadyDbs;
 var init_tokens = __esm({
   "src/lib/tokens.js"() {
     init_model_context();
     init_util();
+    BACKGROUND_SOURCES = ["job", "autonomous", "watcher", "webhook", "mission", "digest"];
     RANGES = {
       "24h": { sec: 86400, fa: "\u06F2\u06F4 \u0633\u0627\u0639\u062A \u0627\u062E\u06CC\u0631", en: "Last 24h" },
       "7d": { sec: 7 * 86400, fa: "\u06F7 \u0631\u0648\u0632 \u0627\u062E\u06CC\u0631", en: "Last 7d" },
@@ -11960,7 +12221,7 @@ async function runSubAgents(env, ctx, tasks, opts) {
           chatId: ctx.chat?.id ?? 0,
           model: res.model || subModelSpec.model || env.JINX_MODEL || "",
           modelSpec: subModelSpec,
-          source: "subagent",
+          source: BACKGROUND_SOURCES.includes(ctx.source) ? ctx.source : "subagent",
           usage: res.usage,
           estimatedPrompt: estPrompt,
           estimatedCompletion: estimateMessageTokens(m),
@@ -12140,6 +12401,87 @@ var init_agents = __esm({
         }
       }
     ];
+  }
+});
+
+// src/core/access.js
+async function checkDailyTokenBudget(env, userId, limit, admin) {
+  if (admin || !limit || limit <= 0) return { ok: true, used: 0, limit: 0 };
+  const used = await tokensUsedToday(env, userId, false);
+  return { ok: used < limit, used, limit };
+}
+async function evaluateAccess(env, {
+  user,
+  chat: chat2,
+  cfg,
+  admin = false,
+  lang = "fa",
+  checkQuota = false,
+  checkTokenBudget = false,
+  silentDeny = false
+}) {
+  const fa = String(lang || "fa").startsWith("fa");
+  if (!user || user.is_bot) {
+    return { allowed: false, code: "BOT_IGNORED", silent: true };
+  }
+  const userRow = await env.DB.prepare("SELECT status FROM users WHERE user_id = ?").bind(user.id).first();
+  if (userRow?.status === "banned") {
+    return { allowed: false, code: "BANNED", silent: true };
+  }
+  if (cfg?.maintenance && !admin) {
+    return {
+      allowed: false,
+      code: "MAINTENANCE",
+      silent: silentDeny,
+      replyText: fa ? "\u{1F6A7} \u0631\u0628\u0627\u062A \u062F\u0631 \u062D\u0627\u0644 \u062A\u0639\u0645\u06CC\u0631 \u0627\u0633\u062A. \u06A9\u0645\u06CC \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0627\u0645\u062A\u062D\u0627\u0646 \u06A9\u0646." : "\u{1F6A7} The bot is under maintenance. Try again a bit later.",
+      toastText: fa ? "\u{1F6A7} \u0631\u0628\u0627\u062A \u062F\u0631 \u062D\u0627\u0644 \u062A\u0639\u0645\u06CC\u0631 \u0627\u0633\u062A" : "\u{1F6A7} Under maintenance"
+    };
+  }
+  if (cfg?.access_mode === "admin_only" && !admin) {
+    return {
+      allowed: false,
+      code: "ADMIN_ONLY",
+      silent: silentDeny,
+      replyText: fa ? "\u{1F512} \u0641\u0639\u0644\u0627\u064B \u0641\u0642\u0637 \u0627\u062F\u0645\u06CC\u0646 \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u062F \u0628\u0627 \u0631\u0628\u0627\u062A \u06A9\u0627\u0631 \u06A9\u0646\u062F." : "\u{1F512} Currently only the admin can use this bot.",
+      toastText: fa ? "\u{1F512} \u0641\u0642\u0637 \u0627\u062F\u0645\u06CC\u0646" : "\u{1F512} Admin only"
+    };
+  }
+  if (checkQuota && !admin && chat2) {
+    const quota = await hitMessageQuota(env, chat2.id, user.id, false);
+    if (!quota.ok) {
+      const lim = cfg?.quota?.msgs_per_hour ?? 20;
+      return {
+        allowed: false,
+        code: "MSG_QUOTA",
+        silent: false,
+        replyText: fa ? `\u23F3 \u0633\u0647\u0645\u06CC\u0647\u0654 \u067E\u06CC\u0627\u0645 \u0631\u0633\u06CC\u062F\u0647 (${lim}/\u0633\u0627\u0639\u062A). \u06A9\u0645\u06CC \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0628\u0646\u0648\u06CC\u0633.` : `\u23F3 Hourly message limit reached (${lim}/h). Try again later.`,
+        toastText: `\u23F3 ${lim}/h`
+      };
+    }
+  }
+  if (checkTokenBudget && !admin) {
+    const cap = Number(cfg?.quota?.tokens_per_day || env?.JINX_DAILY_TOKEN_CAP || 0) || 0;
+    if (cap > 0) {
+      const tb = await checkDailyTokenBudget(env, user.id, cap, false);
+      if (!tb.ok) {
+        return {
+          allowed: false,
+          code: "TOKEN_BUDGET",
+          silent: false,
+          replyText: fa ? `\u26A1 \u0633\u0647\u0645\u06CC\u0647\u0654 \u062A\u0648\u06A9\u0646 \u06F2\u06F4 \u0633\u0627\u0639\u062A\u0647 \u062A\u0648 \u067E\u0631 \u0634\u062F\u0647 \u0627\u0633\u062A (${fmtExact(tb.used)} / ${fmtExact(tb.limit)} \u062A\u0648\u06A9\u0646).
+\u0628\u0631\u0627\u06CC \u062C\u0632\u0626\u06CC\u0627\u062A /tokens \u0631\u0627 \u0628\u0632\u0646 \u06CC\u0627 \u06A9\u0645\u06CC \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0627\u0645\u062A\u062D\u0627\u0646 \u06A9\u0646.` : `\u26A1 Your 24h token budget is reached (${fmtExact(tb.used)} / ${fmtExact(tb.limit)} tokens).
+Check /tokens for details or try again later.`,
+          toastText: `\u26A1 ${fmtTok(tb.used)}/${fmtTok(tb.limit)}`
+        };
+      }
+    }
+  }
+  return { allowed: true, code: "OK" };
+}
+var init_access = __esm({
+  "src/core/access.js"() {
+    init_tokens();
+    init_users();
   }
 });
 
@@ -12619,18 +12961,7 @@ async function checkBackgroundTokenBudget(env, userId) {
   const prefs = await getAutonomyPrefs(env, userId);
   const cap = prefs.daily_bg_token_cap;
   if (!cap || cap <= 0) return { ok: true, used: 0, cap: 0, remaining: Infinity };
-  const since = now() - 86400;
-  let used = 0;
-  try {
-    const r = await env.DB.prepare(
-      `SELECT COALESCE(SUM(total_tokens), 0) AS total
-       FROM token_usage
-       WHERE user_id = ? AND ts >= ? AND source IN ('job','autonomous','watcher','webhook','mission','digest')`
-    ).bind(userId, since).first();
-    used = Number(r?.total) || 0;
-  } catch {
-    used = 0;
-  }
+  const used = await tokensUsedToday(env, userId, true);
   return {
     ok: used < cap,
     used,
@@ -12643,6 +12974,9 @@ async function createWatcher(env, opts) {
   const kind = String(opts.kind || "url").toLowerCase().trim();
   if (!VALID_WATCHER_KINDS.has(kind)) {
     return { ok: false, error: `Invalid watcher kind "${kind}". Use: url, rss, json, uptime, webhook.` };
+  }
+  if (kind === "webhook" && (!opts.userId || opts.chatId !== opts.userId)) {
+    return { ok: false, error: "Create a webhook in your private chat to keep its secret private." };
   }
   const targetUrl = String(opts.targetUrl || opts.url || "").trim();
   if (kind !== "webhook") {
@@ -12703,13 +13037,9 @@ async function listWatchers(env, { userId, chatId, includeDisabled = true, isAdm
   await ensureAutonomousSchema(env);
   let sql = "SELECT * FROM watchers WHERE 1=1";
   const params = [];
-  if (!isAdmin2 && chatId) {
-    sql += " AND chat_id = ?";
-    params.push(chatId);
-  } else if (!isAdmin2 && userId) {
-    sql += " AND user_id = ?";
-    params.push(userId);
-  }
+  if (!chatId || !userId && !isAdmin2) return [];
+  sql += " AND chat_id = ? AND (? = 1 OR user_id = ?)";
+  params.push(chatId, isAdmin2 ? 1 : 0, userId ?? null);
   if (!includeDisabled) sql += " AND enabled = 1";
   sql += " ORDER BY created_at DESC LIMIT 40";
   const r = await env.DB.prepare(sql).bind(...params).all();
@@ -12724,15 +13054,15 @@ async function toggleWatcher(env, id, enabled, { userId, chatId, isAdmin: isAdmi
          backoff_until = CASE WHEN ? = 1 THEN 0 ELSE backoff_until END,
          next_check_at = CASE WHEN ? = 1 AND kind != 'webhook' THEN ? ELSE next_check_at END,
          updated_at = ?
-     WHERE id = ? AND (? = 1 OR user_id = ? OR chat_id = ?)`
-  ).bind(enabled ? 1 : 0, enabled ? null : reason, enabled ? 1 : 0, enabled ? 1 : 0, enabled ? 1 : 0, t, t, id, isAdmin2 ? 1 : 0, userId || 0, chatId || 0).run();
+     WHERE id = ? AND chat_id = ? AND (? = 1 OR user_id = ?)`
+  ).bind(enabled ? 1 : 0, enabled ? null : reason, enabled ? 1 : 0, enabled ? 1 : 0, enabled ? 1 : 0, t, t, id, chatId ?? null, isAdmin2 ? 1 : 0, userId ?? null).run();
   return { ok: !!r.meta?.changes, id, enabled: !!enabled };
 }
 async function deleteWatcher(env, id, { userId, chatId, isAdmin: isAdmin2 = false } = {}) {
   await ensureAutonomousSchema(env);
   const r = await env.DB.prepare(
-    "DELETE FROM watchers WHERE id = ? AND (? = 1 OR user_id = ? OR chat_id = ?)"
-  ).bind(id, isAdmin2 ? 1 : 0, userId || 0, chatId || 0).run();
+    "DELETE FROM watchers WHERE id = ? AND chat_id = ? AND (? = 1 OR user_id = ?)"
+  ).bind(id, chatId ?? null, isAdmin2 ? 1 : 0, userId ?? null).run();
   return { ok: !!r.meta?.changes, id };
 }
 async function createMission(env, opts) {
@@ -12751,6 +13081,8 @@ async function createMission(env, opts) {
   const id = randomId("m");
   const expiresAt = opts.durationDays ? t + Math.round(Number(opts.durationDays) * 86400) : opts.expiresAt || null;
   const maxRunsPerDay = Math.max(1, Math.min(48, Number(opts.maxRunsPerDay) || 12));
+  const initialState = JSON.stringify(opts.initialState || {});
+  if (initialState.length > 16e3) return { ok: false, error: "Mission state exceeds 16000 characters." };
   await env.DB.prepare(
     `INSERT INTO missions (
       id, user_id, chat_id, title, goal, schedule_json, state_json, status,
@@ -12763,7 +13095,7 @@ async function createMission(env, opts) {
     title,
     goal,
     JSON.stringify(schedule),
-    JSON.stringify(opts.initialState || {}),
+    initialState,
     Math.max(1, Math.min(10, Number(opts.priority) || 5)),
     maxRunsPerDay,
     nextRunAt,
@@ -12790,13 +13122,9 @@ async function listMissions(env, { userId, chatId, includeFinished = false, isAd
   await ensureAutonomousSchema(env);
   let sql = "SELECT * FROM missions WHERE 1=1";
   const params = [];
-  if (!isAdmin2 && chatId) {
-    sql += " AND chat_id = ?";
-    params.push(chatId);
-  } else if (!isAdmin2 && userId) {
-    sql += " AND user_id = ?";
-    params.push(userId);
-  }
+  if (!chatId || !userId && !isAdmin2) return [];
+  sql += " AND chat_id = ? AND (? = 1 OR user_id = ?)";
+  params.push(chatId, isAdmin2 ? 1 : 0, userId ?? null);
   if (!includeFinished) sql += " AND status IN ('active','paused')";
   sql += " ORDER BY priority DESC, updated_at DESC LIMIT 30";
   const r = await env.DB.prepare(sql).bind(...params).all();
@@ -12813,21 +13141,27 @@ async function updateMissionStatus(env, id, status, { userId, chatId, isAdmin: i
      SET status = ?, consecutive_errors = CASE WHEN ? = 'active' THEN 0 ELSE consecutive_errors END,
          next_run_at = CASE WHEN ? = 'active' AND next_run_at < ? THEN ? ELSE next_run_at END,
          updated_at = ?
-     WHERE id = ? AND (? = 1 OR user_id = ? OR chat_id = ?)`
-  ).bind(status, status, status, t, t, t, id, isAdmin2 ? 1 : 0, userId || 0, chatId || 0).run();
+     WHERE id = ? AND chat_id = ? AND (? = 1 OR user_id = ?)`
+  ).bind(status, status, status, t, t, t, id, chatId ?? null, isAdmin2 ? 1 : 0, userId ?? null).run();
   return { ok: !!r.meta?.changes, id, status };
 }
 async function updateMissionState(env, id, patch, { userId, chatId, isAdmin: isAdmin2 = false } = {}) {
   await ensureAutonomousSchema(env);
-  const row = await env.DB.prepare(
-    "SELECT id, state_json FROM missions WHERE id = ? AND (? = 1 OR user_id = ? OR chat_id = ?)"
-  ).bind(id, isAdmin2 ? 1 : 0, userId || 0, chatId || 0).first();
-  if (!row) return { ok: false, error: `Mission ${id} not found or access denied.` };
-  const prev = jsonTry(row.state_json, {});
-  const next = patch && typeof patch === "object" && !Array.isArray(patch) ? { ...prev, ...patch } : prev;
-  const serialized = JSON.stringify(next).slice(0, 16e3);
-  await env.DB.prepare("UPDATE missions SET state_json = ?, updated_at = ? WHERE id = ?").bind(serialized, now(), id).run();
-  return { ok: true, id, state: next };
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return { ok: false, error: "Expected a state object." };
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const row = await env.DB.prepare(
+      "SELECT state_json FROM missions WHERE id=? AND chat_id=? AND (?=1 OR user_id=?)"
+    ).bind(id, chatId ?? null, isAdmin2 ? 1 : 0, userId ?? null).first();
+    if (!row) return { ok: false, error: `Mission ${id} not found or access denied.` };
+    const next = { ...jsonTry(row.state_json, {}), ...patch };
+    const serialized = JSON.stringify(next);
+    if (serialized.length > 16e3) return { ok: false, error: "Mission state exceeds 16000 characters." };
+    const saved = await env.DB.prepare(
+      "UPDATE missions SET state_json=?, updated_at=? WHERE id=? AND state_json=?"
+    ).bind(serialized, now(), id, row.state_json).run();
+    if (saved.meta.changes) return { ok: true, id, state: next };
+  }
+  return { ok: false, error: "Mission state changed concurrently. Retry the update." };
 }
 async function checkWatcher(env, watcher, { fetcher = safeFetch } = {}) {
   const cfg = jsonTry(watcher.config_json, {});
@@ -12990,11 +13324,11 @@ async function recordWatcherFailure(env, watcher, errMsg) {
   const t = now();
   const tripped = errs >= MAX_CONSECUTIVE_ERRORS;
   const backoffSec = computeBackoffSec(watcher.interval_sec, errs);
-  await env.DB.prepare(
+  const saved = await env.DB.prepare(
     `UPDATE watchers
      SET consecutive_errors = ?, last_error = ?, backoff_until = ?,
          next_check_at = ?, enabled = ?, paused_reason = ?, updated_at = ?
-     WHERE id = ?`
+     WHERE id = ? AND enabled=1 AND next_check_at=?`
   ).bind(
     errs,
     String(errMsg || "unknown error").slice(0, 300),
@@ -13003,8 +13337,10 @@ async function recordWatcherFailure(env, watcher, errMsg) {
     tripped ? 0 : 1,
     tripped ? `Circuit breaker tripped after ${errs} consecutive errors: ${String(errMsg).slice(0, 140)}` : null,
     t,
-    watcher.id
+    watcher.id,
+    watcher.next_check_at
   ).run();
+  if (!saved.meta.changes) return { skipped: true };
   if (tripped) {
     void logEvent(env, { type: "watcher_circuit_open", actor: watcher.user_id, detail: { id: watcher.id, errors: errs, error: String(errMsg).slice(0, 160) } });
     if (watcher.chat_id) {
@@ -13125,15 +13461,27 @@ async function ingestWebhook(env, watcherId, { rawBody = "", headers: headers2 =
   void logEvent(env, { type: "webhook_received", actor: watcher.user_id, detail: { id: watcher.id, queued: enq.queued, deduped: enq.deduped } });
   return { status: 202, ok: true, queued: enq.queued, deduped: enq.deduped, eventId: enq.id || null };
 }
-async function enqueueDigestItem(env, { userId, chatId, sourceLabel: sourceLabel2, title, body, urgency = "normal" }) {
+async function enqueueDigestItem(env, { userId, chatId, sourceLabel: sourceLabel2 = "", title = "", body = "", urgency = "normal" }) {
   await ensureAutonomousSchema(env);
   await env.DB.prepare(
     "INSERT INTO digest_queue (user_id, chat_id, source_label, title, body, urgency, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
   ).bind(userId, chatId, truncate(sourceLabel2, 80), truncate(title, 140), truncate(body, 2e3), urgency, now()).run();
 }
+async function backgroundAllowed(env, userId, chatId) {
+  const { config: cfg, admin_id } = await getSnapshot(env);
+  if (chatId < 0 && cfg.group_mode === "off") return false;
+  const gate = await evaluateAccess(env, {
+    user: { id: userId },
+    chat: { id: chatId },
+    cfg,
+    admin: userId === admin_id
+  });
+  return gate.allowed;
+}
 async function flushDigestForUser(env, userId, chatId, { force = false } = {}) {
   await ensureAutonomousSchema(env);
   const target = chatId || userId;
+  if (!await backgroundAllowed(env, userId, target)) return { flushed: 0 };
   const key = `digest:last:${userId}:${target}`;
   const db = env.DB.schemaIdentity ?? env.DB;
   if (!digestRuns.has(db)) digestRuns.set(db, /* @__PURE__ */ new Set());
@@ -13193,9 +13541,14 @@ ${escHtml(truncate(item.body, 320))}
 async function flushDueDigests(env) {
   await ensureAutonomousSchema(env);
   const t = now();
+  const db = env.DB.schemaIdentity ?? env.DB;
+  const cursor = digestCursors.get(db);
   const rows2 = await env.DB.prepare(
-    "SELECT DISTINCT user_id, chat_id FROM digest_queue WHERE flushed_at IS NULL LIMIT 20"
-  ).all();
+    `SELECT DISTINCT user_id, chat_id FROM digest_queue WHERE flushed_at IS NULL
+     ${cursor ? "AND (user_id,chat_id) > (?,?)" : ""} ORDER BY user_id,chat_id LIMIT 20`
+  ).bind(...cursor ? [cursor.user_id, cursor.chat_id] : []).all();
+  if (rows2.results.length === 20) digestCursors.set(db, rows2.results.at(-1));
+  else digestCursors.delete(db);
   let totalFlushed = 0;
   for (const row of rows2.results || []) {
     const prefs = await getAutonomyPrefs(env, row.user_id, row.chat_id);
@@ -13214,6 +13567,10 @@ async function flushDueDigests(env) {
 async function processAutonomousEvent(env, ev, { agentRunner = defaultAgentRunner } = {}) {
   await ensureAutonomousSchema(env);
   const t = now();
+  if (!await backgroundAllowed(env, ev.user_id, ev.chat_id)) {
+    await env.DB.prepare("UPDATE autonomous_events SET status='failed', result_note='access_denied', processed_at=? WHERE id=?").bind(t, ev.id).run();
+    return { outcome: "failed" };
+  }
   const prefs = await getAutonomyPrefs(env, ev.user_id, ev.chat_id);
   const inQuiet = ev.urgency !== "urgent" && isInQuietHours(t, prefs.timezone, prefs.quiet_start, prefs.quiet_end);
   if (inQuiet) {
@@ -13259,12 +13616,17 @@ ${escHtml(truncate(ev.summary, 600))}
     jobGoal: promptGoal,
     maxIterationsOverride: 5
   });
-  if (res?.silent || isSilentAgentReply(res?.finalText)) {
+  if (!res?.ok || res.deliveryFailed || res.stopped) {
+    const reason = res?.error || (res?.stopped ? "stopped" : "delivery_failed");
+    await env.DB.prepare("UPDATE autonomous_events SET status='failed', result_note=?, processed_at=? WHERE id=?").bind(String(reason).slice(0, 200), now(), ev.id).run();
+    return { outcome: "failed" };
+  }
+  if (res.silent || isSilentAgentReply(res.finalText)) {
     await env.DB.prepare("UPDATE autonomous_events SET status = 'silent', result_note = 'agent_suppressed', processed_at = ? WHERE id = ?").bind(now(), ev.id).run();
     return { outcome: "silent" };
   }
-  await env.DB.prepare("UPDATE autonomous_events SET status = ?, result_note = ?, processed_at = ? WHERE id = ?").bind(res?.ok ? "delivered" : "failed", String(res?.error || "ok").slice(0, 200), now(), ev.id).run();
-  return { outcome: res?.ok ? "delivered" : "failed" };
+  await env.DB.prepare("UPDATE autonomous_events SET status='delivered', result_note='ok', processed_at=? WHERE id=?").bind(now(), ev.id).run();
+  return { outcome: "delivered" };
 }
 async function runMissionStep(env, mission, { agentRunner = defaultAgentRunner } = {}) {
   await ensureAutonomousSchema(env);
@@ -13272,6 +13634,10 @@ async function runMissionStep(env, mission, { agentRunner = defaultAgentRunner }
   if (mission.expires_at && t >= mission.expires_at) {
     await env.DB.prepare("UPDATE missions SET status = 'completed', updated_at = ? WHERE id = ?").bind(t, mission.id).run();
     return { outcome: "expired" };
+  }
+  if (!await backgroundAllowed(env, mission.user_id, mission.chat_id)) {
+    await env.DB.prepare("UPDATE missions SET next_run_at=?, updated_at=? WHERE id=? AND status='active' AND next_run_at=?").bind(t + 300, t, mission.id, mission.next_run_at).run();
+    return { outcome: "access_deferred" };
   }
   const prefs = await getAutonomyPrefs(env, mission.user_id, mission.chat_id);
   const { dayKey } = getLocalClock(t, prefs.timezone);
@@ -13316,7 +13682,7 @@ async function runMissionStep(env, mission, { agentRunner = defaultAgentRunner }
       jobGoal: missionPrompt,
       maxIterationsOverride: 8
     });
-    if (res?.ok) {
+    if (res?.ok && !res.deliveryFailed && !res.stopped) {
       await env.DB.prepare("UPDATE missions SET consecutive_errors = 0, last_error = NULL, updated_at = ? WHERE id = ?").bind(now(), mission.id).run();
       return { outcome: res.silent ? "silent" : "delivered" };
     }
@@ -13371,17 +13737,18 @@ async function autonomousTick(env, opts = {}) {
         "UPDATE watchers SET next_check_at = ?, last_checked_at = ? WHERE id = ? AND enabled = 1 AND next_check_at <= ? AND backoff_until <= ?"
       ).bind(nextAt, checkedAt, w.id, t0, t0).run();
       if (!claim.meta?.changes) return;
+      if (!await backgroundAllowed(env, w.user_id, w.chat_id)) return;
       stats.watchersChecked++;
       try {
         const res = await checkWatcher(env, w, { fetcher });
         const tNow = now();
-        await env.DB.prepare(
+        const saved = await env.DB.prepare(
           `UPDATE watchers
            SET consecutive_errors = 0, last_error = NULL, backoff_until = 0,
                last_hash = ?, last_value = ?, config_json = ?,
                last_triggered_at = CASE WHEN ? = 1 THEN ? ELSE last_triggered_at END,
                trigger_count = trigger_count + ?, updated_at = ?
-           WHERE id = ?`
+           WHERE id = ? AND enabled=1 AND next_check_at=?`
         ).bind(
           res.newHash || w.last_hash,
           truncate(res.newValue ?? "", 1e3),
@@ -13390,9 +13757,10 @@ async function autonomousTick(env, opts = {}) {
           tNow,
           res.triggered ? 1 : 0,
           tNow,
-          w.id
+          w.id,
+          nextAt
         ).run();
-        if (res.triggered) {
+        if (saved.meta.changes && res.triggered) {
           stats.watchersTriggered++;
           await enqueueAutonomousEvent(env, {
             sourceType: "watcher",
@@ -13408,7 +13776,7 @@ async function autonomousTick(env, opts = {}) {
         }
       } catch (e) {
         stats.watchersFailed++;
-        await recordWatcherFailure(env, w, e instanceof Error ? e.message : String(e));
+        await recordWatcherFailure(env, { ...w, next_check_at: nextAt }, e instanceof Error ? e.message : String(e));
       }
     }));
   }
@@ -13468,10 +13836,13 @@ async function getAutonomousOverview(env) {
     recentEvents: recentEv.results || []
   };
 }
-var import_node_crypto3, VALID_WATCHER_KINDS, FORBIDDEN_KEYS, MAX_CONSECUTIVE_ERRORS, MIN_WATCHER_INTERVAL_SEC, MAX_WATCHER_INTERVAL_SEC, DEFAULT_BG_TOKEN_CAP, DEFAULT_DEDUP_WINDOW_SEC, MAX_SENSOR_BODY_BYTES, MAX_WEBHOOK_BODY_BYTES, SILENT_SENTINEL_RE, _schemaEnsuredDb, DUPLICATE_EVENT_SQL, _webhookRate, digestRuns;
+var import_node_crypto3, VALID_WATCHER_KINDS, FORBIDDEN_KEYS, MAX_CONSECUTIVE_ERRORS, MIN_WATCHER_INTERVAL_SEC, MAX_WATCHER_INTERVAL_SEC, DEFAULT_BG_TOKEN_CAP, DEFAULT_DEDUP_WINDOW_SEC, MAX_SENSOR_BODY_BYTES, MAX_WEBHOOK_BODY_BYTES, SILENT_SENTINEL_RE, _schemaEnsuredDb, DUPLICATE_EVENT_SQL, _webhookRate, digestRuns, digestCursors;
 var init_autonomous = __esm({
   "src/lib/autonomous.js"() {
-    import_node_crypto3 = __toESM(require("node:crypto"));
+    import_node_crypto3 = __toESM(require("node:crypto"), 1);
+    init_access();
+    init_settings();
+    init_tokens();
     init_schedule();
     init_log();
     init_safefetch();
@@ -13494,6 +13865,7 @@ var init_autonomous = __esm({
     AND status IN ('pending','processing','delivered','digest','silent') LIMIT 1`;
     _webhookRate = /* @__PURE__ */ new Map();
     digestRuns = /* @__PURE__ */ new WeakMap();
+    digestCursors = /* @__PURE__ */ new WeakMap();
   }
 });
 
@@ -19381,7 +19753,7 @@ async function updateGitHubSkill(env, skillId, opts = {}) {
 var import_node_crypto4, ALLOWED_GITHUB_HOSTS, MAX_SKILL_MD_BYTES, MAX_RESOURCE_BYTES, MAX_TOTAL_RESOURCE_BYTES, MAX_RESOURCE_FILES, MAX_MULTI_INSTALL, ALLOWED_RESOURCE_DIRS, ALLOWED_RESOURCE_EXT_RE;
 var init_github = __esm({
   "src/skills/github.js"() {
-    import_node_crypto4 = __toESM(require("node:crypto"));
+    import_node_crypto4 = __toESM(require("node:crypto"), 1);
     init_safefetch();
     init_types();
     init_skills();
@@ -20214,9 +20586,20 @@ var init_tgtools = __esm({
         handler: async (ctx, args) => {
           const id = String(args.widget_query_id || "");
           if (!id) return { error: "widget_query_id required \u2014 it is in the [widget] event" };
-          const data = args.data != null ? String(args.data).slice(0, 1024) : void 0;
+          let data;
+          if (args.data != null) {
+            data = "";
+            let bytes = 0;
+            for (const char of String(args.data)) {
+              bytes += Buffer.byteLength(char);
+              if (bytes > 1024) break;
+              data += char;
+            }
+          }
           try {
-            await answerWidgetQuery(ctx.env, id, data);
+            if (!await ctx.answerWidget?.(id, data)) {
+              return { answered: false, error: "No matching unanswered widget query in this turn." };
+            }
             return { answered: true };
           } catch (e) {
             const m = e instanceof Error ? e.message : String(e);
@@ -22364,6 +22747,7 @@ async function runAgent(env, req) {
     user: req.user,
     admin,
     source: req.source,
+    answerWidget: req.answerWidget,
     files: /* @__PURE__ */ new Map(),
     state: {},
     toolCalls: resume?.toolCalls ?? 0,
@@ -22391,7 +22775,7 @@ async function runAgent(env, req) {
   if (resume?.planWidget) ctx.state.planWidget = resume.planWidget;
   if (resume?.planTitle) ctx.state.planTitle = resume.planTitle;
   if (resume?.askSeq) ctx.state.askSeq = resume.askSeq;
-  const isBgJob = req.source === "job" || req.source === "autonomous" || req.source === "mission";
+  const isBgJob = BACKGROUND_SOURCES.includes(req.source);
   let history = [];
   if (!resume) {
     if (isBgJob) {
@@ -22635,7 +23019,7 @@ async function runAgent(env, req) {
   let continuationRounds = resume?.continuationRounds ?? 0;
   const ckptWindowMs = checkpointWindowMs(env);
   const ckptRounds = resume?.rounds ?? 0;
-  const canResume = !!env.CHAT_WORKER && (req.source === "private" || req.source === "group") && !req.guestQueryId && !req.taskId;
+  const canResume = !!env.CHAT_WORKER && !req.answerWidget && (req.source === "private" || req.source === "group") && !req.guestQueryId && !req.taskId;
   let checkpointOut = null;
   const packCheckpoint = (overrides = {}) => {
     const trimmed = msgs.map((m) => {
@@ -22721,7 +23105,7 @@ async function runAgent(env, req) {
       chatId: req.chat.id,
       model: sumRes.model || modelSpec.model || cfg.agent.model || env.JINX_MODEL || "",
       modelSpec,
-      source: "compact",
+      source: isBgJob ? req.source : "compact",
       usage: sumRes.usage,
       estimatedPrompt: estSumPrompt,
       estimatedCompletion: estimateMessageTokens(sumRes.message),
@@ -23620,7 +24004,7 @@ async function runAgent(env, req) {
     if (req.source === "private" || req.source === "group" || isBgJob && delivered) {
       await env.DB.prepare("INSERT INTO messages (chat_id, user_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)").bind(req.chat.id, null, "assistant", finalText.slice(0, 12e3), now(), JSON.stringify({ source: req.source, tools: ctx.toolCalls, via: deliveredHow })).run();
     }
-    if ((guest || req.taskRun) && !delivered) {
+    if ((guest || isBgJob) && !delivered) {
       return { ok: false, deliveryFailed: true, iterations, toolCalls: ctx.toolCalls };
     }
     void logEvent(env, {
@@ -23676,7 +24060,7 @@ var init_agent = __esm({
 var import_node_crypto5, JinxSec;
 var init_jinx_sec = __esm({
   "src/security/jinx-sec.js"() {
-    import_node_crypto5 = __toESM(require("node:crypto"));
+    import_node_crypto5 = __toESM(require("node:crypto"), 1);
     init_handoff();
     init_channels();
     init_log();
@@ -25555,99 +25939,6 @@ draw();
   }
 });
 
-// src/core/access.js
-async function checkDailyTokenBudget(env, userId, limit, admin) {
-  if (admin || !limit || limit <= 0) return { ok: true, used: 0, limit: 0 };
-  const since = now() - 86400;
-  try {
-    const row = await env.DB.prepare(
-      "SELECT COALESCE(SUM(total_tokens), 0) AS total FROM token_usage WHERE user_id = ? AND ts >= ?"
-    ).bind(userId, since).first();
-    const used = Number(row?.total) || 0;
-    if (used >= limit) {
-      return { ok: false, used, limit };
-    }
-    return { ok: true, used, limit };
-  } catch {
-    return { ok: true, used: 0, limit };
-  }
-}
-async function evaluateAccess(env, {
-  user,
-  chat: chat2,
-  cfg,
-  admin = false,
-  lang = "fa",
-  checkQuota = false,
-  checkTokenBudget = false,
-  silentDeny = false
-}) {
-  const fa = String(lang || "fa").startsWith("fa");
-  if (!user || user.is_bot) {
-    return { allowed: false, code: "BOT_IGNORED", silent: true };
-  }
-  const userRow = await env.DB.prepare("SELECT status FROM users WHERE user_id = ?").bind(user.id).first().catch(() => null);
-  if (userRow?.status === "banned") {
-    return { allowed: false, code: "BANNED", silent: true };
-  }
-  if (cfg?.maintenance && !admin) {
-    return {
-      allowed: false,
-      code: "MAINTENANCE",
-      silent: silentDeny,
-      replyText: fa ? "\u{1F6A7} \u0631\u0628\u0627\u062A \u062F\u0631 \u062D\u0627\u0644 \u062A\u0639\u0645\u06CC\u0631 \u0627\u0633\u062A. \u06A9\u0645\u06CC \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0627\u0645\u062A\u062D\u0627\u0646 \u06A9\u0646." : "\u{1F6A7} The bot is under maintenance. Try again a bit later.",
-      toastText: fa ? "\u{1F6A7} \u0631\u0628\u0627\u062A \u062F\u0631 \u062D\u0627\u0644 \u062A\u0639\u0645\u06CC\u0631 \u0627\u0633\u062A" : "\u{1F6A7} Under maintenance"
-    };
-  }
-  if (cfg?.access_mode === "admin_only" && !admin) {
-    return {
-      allowed: false,
-      code: "ADMIN_ONLY",
-      silent: silentDeny,
-      replyText: fa ? "\u{1F512} \u0641\u0639\u0644\u0627\u064B \u0641\u0642\u0637 \u0627\u062F\u0645\u06CC\u0646 \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u062F \u0628\u0627 \u0631\u0628\u0627\u062A \u06A9\u0627\u0631 \u06A9\u0646\u062F." : "\u{1F512} Currently only the admin can use this bot.",
-      toastText: fa ? "\u{1F512} \u0641\u0642\u0637 \u0627\u062F\u0645\u06CC\u0646" : "\u{1F512} Admin only"
-    };
-  }
-  if (checkQuota && !admin && chat2) {
-    const quota = await hitMessageQuota(env, chat2.id, user.id, false);
-    if (!quota.ok) {
-      const lim = cfg?.quota?.msgs_per_hour ?? 20;
-      return {
-        allowed: false,
-        code: "MSG_QUOTA",
-        silent: false,
-        replyText: fa ? `\u23F3 \u0633\u0647\u0645\u06CC\u0647\u0654 \u067E\u06CC\u0627\u0645 \u0631\u0633\u06CC\u062F\u0647 (${lim}/\u0633\u0627\u0639\u062A). \u06A9\u0645\u06CC \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0628\u0646\u0648\u06CC\u0633.` : `\u23F3 Hourly message limit reached (${lim}/h). Try again later.`,
-        toastText: `\u23F3 ${lim}/h`
-      };
-    }
-  }
-  if (checkTokenBudget && !admin) {
-    const cap = Number(cfg?.quota?.tokens_per_day || env?.JINX_DAILY_TOKEN_CAP || 0) || 0;
-    if (cap > 0) {
-      const tb = await checkDailyTokenBudget(env, user.id, cap, false);
-      if (!tb.ok) {
-        return {
-          allowed: false,
-          code: "TOKEN_BUDGET",
-          silent: false,
-          replyText: fa ? `\u26A1 \u0633\u0647\u0645\u06CC\u0647\u0654 \u062A\u0648\u06A9\u0646 \u06F2\u06F4 \u0633\u0627\u0639\u062A\u0647 \u062A\u0648 \u067E\u0631 \u0634\u062F\u0647 \u0627\u0633\u062A (${fmtExact(tb.used)} / ${fmtExact(tb.limit)} \u062A\u0648\u06A9\u0646).
-\u0628\u0631\u0627\u06CC \u062C\u0632\u0626\u06CC\u0627\u062A /tokens \u0631\u0627 \u0628\u0632\u0646 \u06CC\u0627 \u06A9\u0645\u06CC \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0627\u0645\u062A\u062D\u0627\u0646 \u06A9\u0646.` : `\u26A1 Your 24h token budget is reached (${fmtExact(tb.used)} / ${fmtExact(tb.limit)} tokens).
-Check /tokens for details or try again later.`,
-          toastText: `\u26A1 ${fmtTok(tb.used)}/${fmtTok(tb.limit)}`
-        };
-      }
-    }
-  }
-  return { allowed: true, code: "OK" };
-}
-var init_access = __esm({
-  "src/core/access.js"() {
-    init_tokens();
-    init_users();
-    init_util();
-  }
-});
-
 // src/bot/scheduler.js
 function taskRun(env, task, payload) {
   const update = async (set, ...params) => {
@@ -25704,10 +25995,9 @@ async function execute(env, task, payload, cfg, run, agentRunner) {
     user,
     chat: chat2,
     cfg,
-    admin,
-    checkTokenBudget: task.type === "job"
+    admin
   });
-  const capped = gate.code === "TOKEN_BUDGET" || gate.allowed && task.type === "job" && !(await checkBackgroundTokenBudget(env, task.user_id)).ok;
+  const capped = gate.allowed && task.type === "job" && !(await checkBackgroundTokenBudget(env, task.user_id)).ok;
   if (capped || gate.code === "MAINTENANCE") {
     const delay = capped ? 3600 : 120;
     await run.finish("status='pending', run_at=?, attempts=attempts-1", now() + delay);
@@ -25857,7 +26147,7 @@ async function cronTick(env, opts = {}) {
     ).bind(t0, t0, t0 - interval * 60).run();
     if (claim.meta.changes) {
       const snap = await getSnapshot(env);
-      if (snap.admin_id) {
+      if (snap.admin_id && (await checkBackgroundTokenBudget(env, snap.admin_id)).ok) {
         try {
           await runAgent(env, {
             chat: { id: snap.admin_id, type: "private" },
@@ -25939,174 +26229,6 @@ var init_cron = __esm({
       compactions_days: 90
       // context window only ever reads the last ~N anyway
     };
-  }
-});
-
-// src/core/config.js
-function intEnv(value, fallback, { min = -Infinity, max = Infinity } = {}) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, Math.floor(n)));
-}
-function boolEnv(value, fallback = false) {
-  if (value === void 0 || value === null || value === "") return fallback;
-  const s = String(value).trim().toLowerCase();
-  if (["1", "true", "yes", "on"].includes(s)) return true;
-  if (["0", "false", "no", "off"].includes(s)) return false;
-  return fallback;
-}
-function strEnv(value, fallback = "") {
-  if (typeof value !== "string") return fallback;
-  const t = value.trim();
-  return t || fallback;
-}
-function validateBootConfig(cfg) {
-  const missing = [];
-  if (!strEnv(cfg?.BOT_TOKEN)) missing.push("BOT_TOKEN");
-  if (!strEnv(cfg?.JINX_API_KEY) && !strEnv(cfg?.JINX_API_KEYS)) missing.push("JINX_API_KEY");
-  const warnings = [];
-  if (strEnv(cfg?.PORTABLE_MODE) === "webhook" && !strEnv(cfg?.PORTABLE_WEBHOOK_URL)) {
-    missing.push("PORTABLE_WEBHOOK_URL");
-  }
-  if (!strEnv(cfg?.WEBHOOK_SECRET) || cfg?.WEBHOOK_SECRET === "portable-local") {
-    warnings.push("WEBHOOK_SECRET is using the default local value; set a random secret for public hosting.");
-  }
-  if (cfg?.JINX_ADMIN_ALL_CHATS === "1") {
-    warnings.push("JINX_ADMIN_ALL_CHATS=1 is enabled (admin bypasses channel ownership checks).");
-  }
-  return {
-    ok: missing.length === 0,
-    missing,
-    warnings,
-    errorMessage: missing.length ? `
-[portable] Missing required configuration: ${missing.join(", ")}.
-  Open the setup page in your browser (https://your-site/this-folder/),
-  or create portable/.env manually:
-    BOT_TOKEN=123456:ABC...
-    JINX_API_KEY=sk-...
-    JINX_BASE_URL=https://api.openai.com/v1
-    JINX_MODEL=gpt-4o-mini
-` : ""
-  };
-}
-function buildRuntimeEnv(cfg, { d1 } = {}) {
-  const env = {
-    DB: d1,
-    ENGINE: void 0,
-    CHAT_WORKER: void 0,
-    WEBHOOK_SECRET: strEnv(cfg.WEBHOOK_SECRET, PORTABLE_DEFAULTS.WEBHOOK_SECRET),
-    TIMEZONE: strEnv(cfg.TIMEZONE, PORTABLE_DEFAULTS.TIMEZONE),
-    DEFAULT_LANG: strEnv(cfg.DEFAULT_LANG, PORTABLE_DEFAULTS.DEFAULT_LANG),
-    JINX_RUN_DEADLINE_MS: strEnv(cfg.JINX_RUN_DEADLINE_MS, PORTABLE_DEFAULTS.JINX_RUN_DEADLINE_MS),
-    JINX_GUARD_MS: strEnv(cfg.JINX_GUARD_MS, PORTABLE_DEFAULTS.JINX_GUARD_MS),
-    JINX_CHECKPOINT_MS: strEnv(cfg.JINX_CHECKPOINT_MS, PORTABLE_DEFAULTS.JINX_CHECKPOINT_MS),
-    JINX_SUBREQ_LIMIT: strEnv(cfg.JINX_SUBREQ_LIMIT, PORTABLE_DEFAULTS.JINX_SUBREQ_LIMIT)
-  };
-  for (const key of PASSTHROUGH_KEYS) {
-    if (cfg[key] !== void 0) env[key] = cfg[key];
-  }
-  if (!env.JINX_API_KEY && env.JINX_API_KEYS) {
-    const firstKey = String(env.JINX_API_KEYS).split(",").map((s) => s.trim()).find(Boolean);
-    if (firstKey) env.JINX_API_KEY = firstKey;
-  }
-  return env;
-}
-function safeConfigSummary(cfg) {
-  return redactObject({
-    version: RUNTIME_VERSION,
-    engine: ENGINE_VERSION,
-    mode: cfg?.PORTABLE_MODE === "webhook" ? "webhook" : "poll",
-    port: intEnv(cfg?.PORTABLE_PORT, PORTABLE_DEFAULTS.PORTABLE_PORT, { min: 1, max: 65535 }),
-    timezone: strEnv(cfg?.TIMEZONE, PORTABLE_DEFAULTS.TIMEZONE),
-    lang: strEnv(cfg?.DEFAULT_LANG, PORTABLE_DEFAULTS.DEFAULT_LANG),
-    baseUrl: strEnv(cfg?.JINX_BASE_URL, "https://api.openai.com/v1"),
-    model: strEnv(cfg?.JINX_MODEL, ""),
-    contextWindowOverride: cfg?.JINX_CONTEXT_WINDOW ? intEnv(cfg.JINX_CONTEXT_WINDOW, 0) : null,
-    hasFallbackProvider: Boolean(cfg?.JINX_FALLBACK_URL && cfg?.JINX_FALLBACK_MODEL && cfg?.JINX_FALLBACK_KEY),
-    keyPoolSize: cfg?.JINX_API_KEYS ? String(cfg.JINX_API_KEYS).split(",").map((s) => s.trim()).filter(Boolean).length : cfg?.JINX_API_KEY ? 1 : 0,
-    adminClaimLocked: Boolean(strEnv(cfg?.ADMIN_CLAIM_TOKEN)),
-    adminAllChats: boolEnv(cfg?.JINX_ADMIN_ALL_CHATS, false)
-  });
-}
-function activeProviderOf2(cfg) {
-  try {
-    const pv = cfg && cfg.providers;
-    if (!pv || !Array.isArray(pv.list) || !pv.activeId) return null;
-    const p = pv.list.find((x) => x && x.id === pv.activeId);
-    if (!p || !p.baseUrl || !p.apiKey) return null;
-    return {
-      baseUrl: String(p.baseUrl).replace(/\/+$/, ""),
-      apiKey: String(p.apiKey),
-      model: p.model ? String(p.model) : null,
-      name: p.name ? String(p.name) : ""
-    };
-  } catch {
-    return null;
-  }
-}
-var RUNTIME_VERSION, ENGINE_VERSION, PORTABLE_DEFAULTS, PASSTHROUGH_KEYS;
-var init_config = __esm({
-  "src/core/config.js"() {
-    init_errors();
-    RUNTIME_VERSION = "2.6.0";
-    ENGINE_VERSION = "9.6.1-oss";
-    PORTABLE_DEFAULTS = Object.freeze({
-      TIMEZONE: "Asia/Tehran",
-      DEFAULT_LANG: "fa",
-      WEBHOOK_SECRET: "portable-local",
-      PORTABLE_PORT: 8788,
-      JINX_BACKUP_KEEP: 7,
-      // Portable runtime has no Cloudflare subrequest/CPU ceilings
-      JINX_RUN_DEADLINE_MS: "21600000",
-      // 6h per agent run
-      JINX_GUARD_MS: "21600000",
-      // 6h poison guard
-      JINX_CHECKPOINT_MS: "1800000",
-      // 30m crash-resume checkpoints
-      JINX_SUBREQ_LIMIT: "1000000"
-    });
-    PASSTHROUGH_KEYS = Object.freeze([
-      "BOT_TOKEN",
-      "JINX_MEDIA_BOT",
-      "JINX_MEDIA_BOT_ID",
-      "JINX_MEDIA_PROTOCOL",
-      "JINX_TOOL_ROUTING",
-      "JINX_API_KEY",
-      "ADMIN_ID",
-      "JINX_BASE_URL",
-      "JINX_MODEL",
-      "TELEGRAM_API_BASE",
-      "JINX_SSRF_ALLOW_PRIVATE",
-      "JINX_ADMIN_ALL_CHATS",
-      "ADMIN_CLAIM_TOKEN",
-      "JINX_LIVE_AUTH_TTL_MS",
-      "JINX_SEARXNG_URLS",
-      "JINX_TAVILY_KEY",
-      "JINX_SERPER_KEY",
-      "JINX_BRAVE_KEY",
-      "JINX_EXA_KEY",
-      "JINX_FALLBACK_URL",
-      "JINX_FALLBACK_MODEL",
-      "JINX_FALLBACK_KEY",
-      "JINX_API_KEYS",
-      "JINX_ALIAS",
-      "GOOGLE_CLIENT_ID",
-      "GOOGLE_CLIENT_SECRET",
-      "GOOGLE_TOKEN_KEY",
-      "OAUTH_REDIRECT_URI",
-      "JINX_APPROVAL_TIMEOUT_MS",
-      "JINX_DEFAULT_MODE",
-      "JINX_RENDER_URL",
-      "JINX_RENDER_KEY",
-      "JINX_CONTEXT_WINDOW",
-      "JINX_BRAND_NAME",
-      "JINX_LOG_LEVEL",
-      "JINX_DAILY_TOKEN_CAP",
-      "JINX_BG_DAILY_TOKEN_CAP",
-      "JINX_HEARTBEAT_TOKEN",
-      "PORTABLE_PUBLIC_URL",
-      "GITHUB_TOKEN"
-    ]);
   }
 });
 
@@ -26414,7 +26536,7 @@ async function runDoctorDiagnostics(env, cfg, { skipNetwork = false } = {}) {
     enTitle: "SQLite Database",
     detail: dbOk ? `${dbStats.users} users \xB7 ${dbStats.chats} chats \xB7 ${dbStats.messages} msgs \xB7 ${dbStats.tasks} active tasks \xB7 ${dbStats.migrations} migrations` : "Query failed"
   });
-  const prov = activeProviderOf2(cfg);
+  const prov = activeProviderOf(cfg);
   const baseUrl = (prov?.baseUrl || env.JINX_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
   const apiKey = prov?.apiKey || env.JINX_API_KEY || "";
   const modelSpec = await detectModelContext(env, cfg, { provider: prov, skipFetch: skipNetwork }).catch(() => ({
@@ -27161,6 +27283,9 @@ Just write anything \u2014 or start from /menu.`;
           return;
         }
         const isWh = kind === "webhook";
+        if (isWh && msg.chat.type !== "private") {
+          return say(env, msg.chat.id, fa ? "\u0628\u0631\u0627\u06CC \u0645\u062D\u0627\u0641\u0638\u062A \u0627\u0632 \u06A9\u0644\u06CC\u062F \u0648\u0628\u200C\u0647\u0648\u06A9\u060C \u0627\u06CC\u0646 \u062F\u0633\u062A\u0648\u0631 \u0631\u0627 \u062F\u0631 \u067E\u06CC\u0648\u06CC \u0628\u0627\u062A \u0628\u0641\u0631\u0633\u062A." : "Create the webhook in a private chat to keep its secret private.");
+        }
         const targetUrl = isWh ? "" : subParts[2] || "";
         const conditionExpr = isWh ? "" : subParts.slice(3).join(" ");
         const name = isWh ? subParts.slice(2).join(" ") || "Inbound Webhook" : targetUrl.replace(/^https?:\/\//i, "").slice(0, 48) || kind;
@@ -28099,16 +28224,17 @@ async function handleUserCallback(env, cb) {
     return;
   }
   if (data.startsWith("u:w:")) {
+    const isAdmin2 = (await getSnapshot(env)).admin_id === from.id;
     const [, , action, wid] = data.split(":");
     if (wid) {
       if (action === "pause" || action === "resume") {
-        const res = await toggleWatcher(env, wid, action === "resume", { userId: from.id, chatId, isAdmin: false, reason: action === "pause" ? "Paused via button" : null });
+        const res = await toggleWatcher(env, wid, action === "resume", { userId: from.id, chatId, isAdmin: isAdmin2, reason: action === "pause" ? "Paused via button" : null });
         await answerCallback(env, cb.id, res.ok ? action === "resume" ? fa ? "\u25B6\uFE0F \u0641\u0639\u0627\u0644 \u0634\u062F" : "\u25B6\uFE0F Resumed" : fa ? "\u23F8 \u0645\u062A\u0648\u0642\u0641 \u0634\u062F" : "\u23F8 Paused" : fa ? "\u06CC\u0627\u0641\u062A \u0646\u0634\u062F" : "Not found");
       } else if (action === "del") {
-        const res = await deleteWatcher(env, wid, { userId: from.id, chatId, isAdmin: false });
+        const res = await deleteWatcher(env, wid, { userId: from.id, chatId, isAdmin: isAdmin2 });
         await answerCallback(env, cb.id, res.ok ? fa ? "\u{1F5D1} \u062D\u0630\u0641 \u0634\u062F" : "\u{1F5D1} Deleted" : fa ? "\u06CC\u0627\u0641\u062A \u0646\u0634\u062F" : "Not found");
       }
-      const list = await listWatchers(env, { userId: from.id, chatId, isAdmin: false });
+      const list = await listWatchers(env, { userId: from.id, chatId, isAdmin: isAdmin2 });
       const body = list.length ? (fa ? "\u{1F441} <b>\u062F\u06CC\u062F\u0647\u200C\u0628\u0627\u0646\u200C\u0647\u0627\u06CC \u06F2\u06F4/\u06F7 \u0628\u062F\u0648\u0646 \u0645\u0635\u0631\u0641 \u062A\u0648\u06A9\u0646</b>\n\n" : "\u{1F441} <b>Zero-Token 24/7 Watchers</b>\n\n") + list.slice(0, 12).map((w) => `${w.enabled ? "\u{1F7E2}" : "\u23F8"} <code>${escHtml(w.id)}</code> [<b>${escHtml(w.kind)}</b>] ${escHtml(w.name)} \u2022 \u{1F514} ${w.trigger_count}`).join("\n") : fa ? "\u{1F441} \u0647\u06CC\u0686 \u062F\u06CC\u062F\u0647\u200C\u0628\u0627\u0646\u06CC \u0628\u0627\u0642\u06CC \u0646\u0645\u0627\u0646\u062F." : "\u{1F441} No watchers left.";
       const kbRows = list.slice(0, 6).map((w) => [
         { text: w.enabled ? `\u23F8 ${w.id}` : `\u25B6\uFE0F ${w.id}`, callback_data: `u:w:${w.enabled ? "pause" : "resume"}:${w.id}` },
@@ -29732,6 +29858,15 @@ async function handleUpdate(env, update, resume) {
       const data = update.callback_query.data || "";
       let cbRes = void 0;
       try {
+        if (data.startsWith("u:") || data.startsWith("s:")) {
+          const { from: user, message } = update.callback_query;
+          const chat2 = message?.chat;
+          if (!chat2 || !user?.id) return;
+          const { config: cfg, admin_id } = await getSnapshot(env);
+          if (chat2.type !== "private" && cfg.group_mode === "off") return;
+          const gate = await evaluateAccess(env, { user, chat: chat2, cfg, admin: admin_id === user.id });
+          if (!gate.allowed) return;
+        }
         if (data.startsWith("a:")) await handleAdminCallback2(env, update.callback_query);
         else if (data.startsWith("u:")) await handleUserCallback2(env, update.callback_query);
         else if (data.startsWith("s:")) await onSetupCallback(env, update.callback_query);
@@ -29750,11 +29885,8 @@ async function handleUpdate(env, update, resume) {
       await onMyChatMember(env, update.my_chat_member);
       return;
     }
-    if (update.widget_query) {
-      return await onWidgetQuery(env, update.widget_query);
-    }
-    if (update.shared_widget_query) {
-      return await onSharedWidgetQuery(env, update.shared_widget_query);
+    if (update.widget_query || update.shared_widget_query) {
+      return await onWidgetQuery(env, update);
     }
     if (update.guest_message) {
       const { handleGuest: handleGuest2 } = await Promise.resolve().then(() => (init_guest(), guest_exports));
@@ -29832,84 +29964,70 @@ async function onAiButton(env, cb) {
     replyToMessageId: chat2.type !== "private" ? cb.message.message_id : void 0
   });
 }
-async function onWidgetQuery(env, wq) {
-  if (!wq?.from || wq.from.is_bot) return;
-  const chat2 = wq.chat ?? wq.message?.chat ?? null;
-  if (!chat2) {
-    return onSharedWidgetQuery(env, wq);
-  }
-  const snap = await getSnapshot(env);
-  const cfg = snap.config;
-  const admin = await isAdmin(env, wq.from.id);
+async function onWidgetQuery(env, update) {
+  const query = update.widget_query ?? update.shared_widget_query;
+  const chat2 = widgetChat(update);
+  const user = query.from;
+  if (!chat2?.id || !query.id || user.is_bot) return;
+  const shared = !update.widget_query || !(query.chat ?? query.message?.chat);
+  const { config: cfg, admin_id } = await getSnapshot(env);
+  if (cfg.tools.telegram === false || chat2.type !== "private" && cfg.group_mode === "off") return;
   const gate = await evaluateAccess(env, {
-    user: wq.from,
+    user,
     chat: chat2,
     cfg,
-    admin,
-    lang: wq.from.language_code || cfg.lang.default,
+    admin: user.id === admin_id,
+    lang: user.language_code || cfg.lang.default,
     checkQuota: true,
     checkTokenBudget: true,
     silentDeny: true
   });
   if (!gate.allowed) {
-    if (!gate.silent && gate.toastText) {
-      try {
-        const { answerWidgetQuery: answerWidgetQuery2 } = await Promise.resolve().then(() => (init_tg(), tg_exports));
-        await answerWidgetQuery2(env, wq.id, gate.toastText);
-      } catch {
-      }
-    }
+    if (!gate.silent && gate.toastText) await answerWidgetQuery(env, query.id, gate.toastText).catch(() => {
+    });
     return;
   }
+  const data = String(query.data ?? "").slice(0, 64);
+  const messageId = query.message_id ?? query.message?.message_id;
   void logEvent(env, {
-    type: "widget_query",
-    actor: wq.from.id,
-    detail: { chat: chat2.id, data: String(wq.data || "").slice(0, 64), ...wq.widget_id ? { widget_id: wq.widget_id } : {} }
+    type: shared ? "shared_widget_query" : "widget_query",
+    actor: user.id,
+    detail: { ...!shared && { chat: chat2.id }, data, widget_id: query.widget_id }
   });
-  const guard = setTimeout(() => {
-    Promise.resolve().then(() => (init_tg(), tg_exports)).then(({ answerWidgetQuery: answerWidgetQuery2 }) => answerWidgetQuery2(env, wq.id)).catch(() => {
-    });
-  }, 12e3);
+  let answered = false;
+  const answer = async (id, value) => {
+    if (id !== String(query.id) || answered) return false;
+    answered = true;
+    await answerWidgetQuery(env, query.id, value);
+    return true;
+  };
+  const acknowledge = () => answer(String(query.id)).catch(() => {
+  });
+  const guard = setTimeout(acknowledge, 12e3);
   guard.unref?.();
-  const { runAgent: runAgent2 } = await Promise.resolve().then(() => (init_agent(), agent_exports));
-  return await runAgent2(env, {
-    chat: chat2,
-    user: wq.from,
-    text: `[widget] The user tapped an interactive widget in this chat (message ${wq.message_id ?? "?"}${wq.inline_message_id ? `, inline id ${wq.inline_message_id}` : ""}). Request data: "${String(wq.data || "").slice(0, 64)}". Pressed by: ${wq.from.first_name || "user"} (id ${wq.from.id}).
-Answer FAST and FIRST \u2014 call answer_widget(widget_query_id="${wq.id}", data=\u2026) now with a short result for this user (\u22641024 bytes; you have ~12 seconds). The answer text does not change the widget: if its state should change (votes, scores, boards), ALSO call edit_widget_data (chat_id=${chat2.id}, message_id=${wq.message_id ?? "?"}${wq.widget_id ? `, or widget_id="${wq.widget_id}" for the shared object` : ""}) \u2014 and include the new state in the answer so it renders instantly. Keep the final chat reply to one short line. Reply in the user's language.`,
-    source: chat2.type === "private" ? "private" : "group",
-    replyToMessageId: chat2.type !== "private" && wq.message_id ? wq.message_id : void 0
-  });
-}
-async function onSharedWidgetQuery(env, wq) {
-  if (!wq?.from || wq.from.is_bot) return;
-  void logEvent(env, {
-    type: "shared_widget_query",
-    actor: wq.from.id,
-    detail: { data: String(wq.data || "").slice(0, 64), widget_id: String(wqq(wq.widget_id)) }
-  });
-  const guard = setTimeout(() => {
-    Promise.resolve().then(() => (init_tg(), tg_exports)).then(({ answerWidgetQuery: answerWidgetQuery2 }) => answerWidgetQuery2(env, wq.id)).catch(() => {
+  try {
+    const { runAgent: runAgent2 } = await Promise.resolve().then(() => (init_agent(), agent_exports));
+    const target = shared ? `Shared widget ${query.widget_id}. The forward's chat is private. Count events per widget and user. Use edit_widget_data(widget_id="${query.widget_id}", public_data=\u2026) for shared state.` : `Message ${messageId ?? "?"}. Use edit_widget_data(chat_id=${chat2.id}, message_id=${messageId ?? "?"}) for updated state.`;
+    return await runAgent2(env, {
+      chat: chat2,
+      user,
+      answerWidget: answer,
+      text: `[widget] ${target} User ${user.id} tapped the widget. Request data: ${JSON.stringify(data)}.
+Answer FIRST with answer_widget(widget_query_id="${query.id}", data=\u2026) within 12 seconds (1024 bytes max). Then update state if needed. Reply in the user's language in one short line.`,
+      source: chat2.type === "private" ? "private" : "group",
+      replyToMessageId: chat2.type !== "private" ? messageId : void 0
     });
-  }, 12e3);
-  guard.unref?.();
-  const chat2 = { id: wq.from.id, type: "private", first_name: wq.from.first_name };
-  const { runAgent: runAgent2 } = await Promise.resolve().then(() => (init_agent(), agent_exports));
-  return await runAgent2(env, {
-    chat: chat2,
-    user: wq.from,
-    text: `[widget] A user tapped a forwarded copy of your SHARED widget (widget_id "${wq.widget_id}"). Request data: "${String(wq.data || "").slice(0, 64)}". Pressed by: ${wq.from.first_name || "user"} (id ${wq.from.id}). You learn NOTHING about where the forward lives (Telegram privacy) \u2014 count events per (widget_id, user).
-Answer FAST and FIRST: answer_widget(widget_query_id="${wq.id}", data=\u2026) (\u22641024 bytes, ~12 seconds), then update the shared state with edit_widget_data(widget_id="${wq.widget_id}", public_data=\u2026) \u2014 it updates every carrier of this widget at once. Keep the final chat reply to one short line. Reply in the user's language.`,
-    source: "private"
-  });
-}
-function wqq(v) {
-  return String(v ?? "");
+  } finally {
+    clearTimeout(guard);
+    await acknowledge();
+  }
 }
 async function onMessage(env, msg) {
   const from = msg.from;
   if (!from) return;
   if (from.is_bot) return handleMediaReply(env, msg);
+  const addressed = msg.text?.trim().match(/^\/\w+@(\w+)(?:\s|$)/);
+  if (addressed && (await botIdentity(env))?.username?.toLowerCase() !== addressed[1].toLowerCase()) return;
   const snap = await getSnapshot(env);
   const cfg = snap.config;
   const admin = await isAdmin(env, from.id);
@@ -29923,7 +30041,7 @@ async function onMessage(env, msg) {
   }
   if (isNewUser && cfg.notify_admin.new_user && snap.admin_id !== from.id) {
     const uname = from.username ? `@${from.username}` : "\u2014";
-    void notifyAdmin(env, `\u{1F464} \u06A9\u0627\u0631\u0628\u0631 \u062C\u062F\u06CC\u062F: <b>${(from.first_name || "").slice(0, 60)}</b> (${uname}) <code>${from.id}</code>`);
+    void notifyAdmin(env, `\u{1F464} \u06A9\u0627\u0631\u0628\u0631 \u062C\u062F\u06CC\u062F: <b>${escHtml((from.first_name || "").slice(0, 60))}</b> (${uname}) <code>${from.id}</code>`);
   }
   const accessGate = await evaluateAccess(env, {
     user: from,
@@ -29955,6 +30073,7 @@ async function onMessage(env, msg) {
       if (await tryMedia(env, msg, lang, cfg, admin)) return;
     }
   }
+  if (text === "\u0628\u0627\u06CC\u0633\u062A" && !msg.via_bot) return setCancellation(env, msg.chat.id, 120);
   if (text.startsWith("/")) {
     const { handleCommand: handleCommand2 } = await Promise.resolve().then(() => (init_commands(), commands_exports));
     await handleCommand2(env, msg, text, admin);
@@ -30037,27 +30156,12 @@ async function onMessage(env, msg) {
 }
 async function mentionedUs(env, msg) {
   const text = (msg.text || "") + " " + (msg.caption || "");
-  const me = await env.DB.prepare("SELECT value FROM settings WHERE key = 'bot_username'").first();
-  let username = "";
-  let botId = 0;
-  if (me?.value) {
-    try {
-      const v = JSON.parse(me.value);
-      username = String(v.username || "").toLowerCase();
-      botId = Number(v.id || 0);
-    } catch {
-    }
-  }
-  if (username && text.toLowerCase().includes("@" + username)) return true;
+  const me = await botIdentity(env);
+  const botId = me?.id;
   if (botId && msg.reply_to_message?.from?.id === botId) return true;
-  for (const e of msg.entities || []) {
-    if (e.type === "mention" && username) {
-      const mentioned = (msg.text || "").slice(e.offset, e.offset + e.length).toLowerCase();
-      if (mentioned.includes(username)) return true;
-    }
-    if (e.type === "text_mention" && botId && e.user?.id === botId) return true;
-  }
-  return false;
+  const username = me?.username?.toLowerCase();
+  if (username && text.toLowerCase().match(/@[a-z0-9_]+/g)?.includes("@" + username)) return true;
+  return !!botId && [...msg.entities || [], ...msg.caption_entities || []].some((e) => e.type === "text_mention" && e.user?.id === botId);
 }
 async function say2(env, chatId, text) {
   try {
@@ -30087,10 +30191,10 @@ async function onMyChatMember(env, m) {
       const { emojiMap: emojiMap3 } = await Promise.resolve().then(() => (init_users(), users_exports));
       const lib = await emojiMap3(env);
       const title = m.chat.title || "\u06A9\u0627\u0646\u0627\u0644";
-      void notifyAdmin2(env, `\u{1F4E2} \u0645\u0646 \u0627\u062F\u0645\u06CC\u0646 \u06A9\u0627\u0646\u0627\u0644 <b>${title.slice(0, 80)}</b> \u0634\u062F\u0645${m.chat.username ? ` (@${m.chat.username})` : ""} <code>${chatId}</code>
+      void notifyAdmin2(env, `\u{1F4E2} \u0645\u0646 \u0627\u062F\u0645\u06CC\u0646 \u06A9\u0627\u0646\u0627\u0644 <b>${escHtml(title.slice(0, 80))}</b> \u0634\u062F\u0645${m.chat.username ? ` (@${m.chat.username})` : ""} <code>${chatId}</code>
 \u0635\u0627\u062D\u0628 \u06A9\u0627\u0646\u0627\u0644 \u062F\u0631 \u0686\u062A \u062E\u0635\u0648\u0635\u06CC \u0628\u0647\u0645 \u0645\u06CC\u200C\u06AF\u0648\u06CC\u062F \u062A\u0627 \u0641\u0639\u0627\u0644\u0634 \u06A9\u0646\u0645.`);
       if (m.from?.id && !m.from.is_bot) {
-        const dm = `\u2705 \u0645\u0646 \u0627\u062F\u0645\u06CC\u0646 <b>${title.slice(0, 80)}</b> \u0634\u062F\u0645.
+        const dm = `\u2705 \u0645\u0646 \u0627\u062F\u0645\u06CC\u0646 <b>${escHtml(title.slice(0, 80))}</b> \u0634\u062F\u0645.
 
 \u0628\u0631\u0627\u06CC \u0641\u0639\u0627\u0644\u200C\u0633\u0627\u0632\u06CC\u060C \u0647\u0645\u06CC\u0646\u200C\u062C\u0627 \u062F\u0631 \u0686\u062A \u0628\u0647\u0645 \u0628\u06AF\u0648 (\u0645\u062B\u0644\u0627\u064B \xAB\u06A9\u0627\u0646\u0627\u0644\u0645 \u0631\u0648 \u0686\u06A9 \u06A9\u0646\xBB) \u2014 \u062F\u0633\u062A\u0631\u0633\u06CC\u200C\u0647\u0627\u06CC\u0645 \u0631\u0627 \u0632\u0646\u062F\u0647 \u0628\u0631\u0631\u0633\u06CC \u0645\u06CC\u200C\u06A9\u0646\u0645\u061B \u0628\u0639\u062F \u0647\u0631 \u06A9\u0627\u0631\u06CC \u0628\u062E\u0648\u0627\u0647\u06CC \u0631\u0648\u06CC \u06A9\u0627\u0646\u0627\u0644 \u0627\u0646\u062C\u0627\u0645 \u0645\u06CC\u200C\u062F\u0647\u0645: \u0627\u0631\u0633\u0627\u0644 \u067E\u0633\u062A\u060C \u0632\u0645\u0627\u0646\u200C\u0628\u0646\u062F\u06CC \u0648 \u06A9\u0631\u0648\u0646 \u0631\u0648\u0632\u0627\u0646\u0647/\u0647\u0641\u062A\u06AF\u06CC\u060C \u067E\u06CC\u0646/\u0648\u06CC\u0631\u0627\u06CC\u0634/\u062D\u0630\u0641 \u0648\u2026.`;
         try {
@@ -30135,40 +30239,51 @@ var init_dispatcher = __esm({
     init_format();
     init_log();
     init_settings();
+    init_serialize();
     init_tg();
+    init_util();
     init_users();
     init_jinx_sec();
   }
 });
 
 // src/lib/serialize.js
-var serialize_exports = {};
-__export(serialize_exports, {
-  chatIdOf: () => chatIdOf,
-  queueKey: () => queueKey,
-  serialize: () => serialize
-});
+function widgetChat(update) {
+  const query = update.widget_query ?? update.shared_widget_query;
+  if (!query?.from?.id) return null;
+  return update.widget_query && (query.chat ?? query.message?.chat) || { id: query.from.id, type: "private", first_name: query.from.first_name };
+}
 function chatIdOf(update) {
-  return update.message?.chat?.id ?? update.edited_message?.chat?.id ?? update.callback_query?.message?.chat?.id ?? update.guest_message?.chat?.id ?? update.my_chat_member?.chat?.id ?? update.stopped_message_generation?.chat?.id ?? 0;
+  return update.message?.chat?.id ?? update.edited_message?.chat?.id ?? update.callback_query?.message?.chat?.id ?? update.guest_message?.chat?.id ?? update.my_chat_member?.chat?.id ?? update.stopped_message_generation?.chat?.id ?? widgetChat(update)?.id ?? 0;
 }
 function queueKey(update) {
   return update.guest_message ? `guest:${update.guest_message.from?.id}` : `c${chatIdOf(update)}`;
 }
+function isInterrupt(update) {
+  if (update.stopped_message_generation || /^x:(appr|mode|dm):/.test(update.callback_query?.data || "")) return true;
+  const msg = update.message;
+  return !!msg && !msg.from?.is_bot && !msg.via_bot && /^(?:\/(?:stop|cancel)(?:@\w+)?|بایست)$/i.test((msg.text || "").trim());
+}
 function serialize(env, update, resume) {
+  const dispatch = async () => {
+    const { handleUpdate: handleUpdate2 } = await Promise.resolve().then(() => (init_dispatcher(), dispatcher_exports));
+    return handleUpdate2(env, update, resume);
+  };
+  if (isInterrupt(update)) return dispatch();
   const key = queueKey(update);
   const prev = inflight.get(key);
   const run = (async () => {
-    const _cbData = update && update.callback_query ? String(update.callback_query.data || "") : "";
-    const _secBypass = _cbData.startsWith("x:appr:") || _cbData.startsWith("x:mode:") || _cbData.startsWith("x:dm:");
-    if (prev && !_secBypass) {
-      await Promise.race([
-        prev.catch(() => {
-        }),
-        new Promise((resolve) => setTimeout(resolve, CHAIN_WAIT_MS))
-      ]);
+    if (prev) {
+      let timer;
+      try {
+        await Promise.race([prev, new Promise((resolve) => {
+          timer = setTimeout(resolve, CHAIN_WAIT_MS);
+        })]);
+      } finally {
+        clearTimeout(timer);
+      }
     }
-    const { handleUpdate: handleUpdate2 } = await Promise.resolve().then(() => (init_dispatcher(), dispatcher_exports));
-    return await handleUpdate2(env, update, resume);
+    return dispatch();
   })();
   const tail = run.catch(() => {
   }).then(() => {
@@ -30186,7 +30301,7 @@ var init_serialize = __esm({
 });
 
 // src/portable/entry.js
-var import_node_path2 = __toESM(require("node:path"));
+var import_node_path2 = __toESM(require("node:path"), 1);
 
 // migrations/0001_init.sql
 var init_default = "-- Jinx AI \u2014 initial schema (D1 / SQLite)\nPRAGMA foreign_keys = ON;\n\n-- \u2500\u2500\u2500 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0648 \u0627\u062F\u0645\u06CC\u0646 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nCREATE TABLE IF NOT EXISTS settings (\n  key   TEXT PRIMARY KEY,\n  value TEXT NOT NULL\n);\n\n-- \u2500\u2500\u2500 \u067E\u0631\u0648\u0641\u0627\u06CC\u0644 \u06A9\u0627\u0631\u0628\u0631\u0647\u0627 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nCREATE TABLE IF NOT EXISTS users (\n  user_id       INTEGER PRIMARY KEY,\n  first_name    TEXT,\n  last_name     TEXT,\n  username      TEXT,\n  language_code TEXT,\n  is_premium    INTEGER DEFAULT 0,\n  is_bot        INTEGER DEFAULT 0,\n  first_seen    INTEGER NOT NULL,\n  last_seen     INTEGER NOT NULL,\n  msg_count     INTEGER DEFAULT 0,\n  status        TEXT DEFAULT 'active',   -- active | banned\n  prefs         TEXT DEFAULT '{}'\n);\nCREATE INDEX IF NOT EXISTS idx_users_status ON users(status);\n\n-- \u2500\u2500\u2500 \u0686\u062A\u200C\u0647\u0627 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nCREATE TABLE IF NOT EXISTS chats (\n  chat_id    INTEGER PRIMARY KEY,\n  type       TEXT NOT NULL,\n  title      TEXT,\n  username   TEXT,\n  joined_at  INTEGER NOT NULL,\n  last_seen  INTEGER NOT NULL,\n  status     TEXT DEFAULT 'active',\n  settings   TEXT DEFAULT '{}'\n);\n\n-- \u2500\u2500\u2500 \u062A\u0627\u0631\u06CC\u062E\u0686\u0647 \u06AF\u0641\u062A\u06AF\u0648 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nCREATE TABLE IF NOT EXISTS messages (\n  id      INTEGER PRIMARY KEY AUTOINCREMENT,\n  chat_id INTEGER NOT NULL,\n  user_id INTEGER,\n  role    TEXT NOT NULL,          -- user | assistant | tool | system\n  content TEXT,\n  ts      INTEGER NOT NULL,\n  meta    TEXT DEFAULT '{}'\n);\nCREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_id, ts DESC);\nCREATE INDEX IF NOT EXISTS idx_messages_chat_role ON messages(chat_id, role);\n\n-- \u2500\u2500\u2500 \u062D\u0627\u0641\u0638\u0647 \u0628\u0644\u0646\u062F\u0645\u062F\u062A (facts / preferences / notes) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nCREATE TABLE IF NOT EXISTS memories (\n  id      INTEGER PRIMARY KEY AUTOINCREMENT,\n  chat_id INTEGER NOT NULL,\n  user_id INTEGER,\n  kind    TEXT DEFAULT 'fact',\n  content TEXT NOT NULL,\n  ts      INTEGER NOT NULL\n);\nCREATE INDEX IF NOT EXISTS idx_memories_chat ON memories(chat_id, ts DESC);\n\n-- \u2500\u2500\u2500 \u062A\u0633\u06A9\u200C\u0647\u0627\u06CC \u06F2\u06F4/\u06F7 (\u06CC\u0627\u062F\u0622\u0648\u0631 | \u0627\u06CC\u062C\u0646\u062A) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nCREATE TABLE IF NOT EXISTS tasks (\n  id          INTEGER PRIMARY KEY AUTOINCREMENT,\n  type        TEXT NOT NULL,                 -- reminder | job\n  chat_id     INTEGER NOT NULL,\n  user_id     INTEGER,\n  payload     TEXT NOT NULL DEFAULT '{}',\n  status      TEXT NOT NULL DEFAULT 'pending', -- pending|running|done|failed|cancelled\n  run_at      INTEGER NOT NULL,\n  created_at  INTEGER NOT NULL,\n  finished_at INTEGER,\n  attempts    INTEGER DEFAULT 0,\n  result      TEXT\n);\nCREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(status, run_at);\nCREATE INDEX IF NOT EXISTS idx_tasks_chat ON tasks(chat_id, status);\n\n-- \u2500\u2500\u2500 \u0644\u0627\u06AF \u0631\u062E\u062F\u0627\u062F\u0647\u0627 (\u0627\u062F\u0645\u06CC\u0646/\u062E\u0637\u0627/\u0627\u062F\u0639\u0627) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nCREATE TABLE IF NOT EXISTS events (\n  id     INTEGER PRIMARY KEY AUTOINCREMENT,\n  ts     INTEGER NOT NULL,\n  type   TEXT NOT NULL,\n  actor  INTEGER,\n  detail TEXT DEFAULT '{}'\n);\nCREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);\n\n-- \u2500\u2500\u2500 \u06A9\u062A\u0627\u0628\u0686\u0647 \u0627\u06CC\u0645\u0648\u062C\u06CC \u067E\u0631\u0645\u06CC\u0648\u0645 (\u0628\u0631\u062F\u0627\u0634\u062A\u200C\u0634\u062F\u0647 \u0627\u0632 \u067E\u06CC\u0627\u0645\u200C\u0647\u0627\u06CC \u0648\u0631\u0648\u062F\u06CC) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nCREATE TABLE IF NOT EXISTS emoji_lib (\n  custom_emoji_id TEXT PRIMARY KEY,\n  alt             TEXT NOT NULL,\n  source          TEXT DEFAULT 'harvested',\n  added_at        INTEGER NOT NULL\n);\nCREATE INDEX IF NOT EXISTS idx_emoji_alt ON emoji_lib(alt);\n\n-- \u2500\u2500\u2500 \u0627\u0641\u06A9\u062A\u200C\u0647\u0627\u06CC \u067E\u06CC\u0627\u0645 (\u0628\u0631\u062F\u0627\u0634\u062A\u200C\u0634\u062F\u0647 \u0627\u0632 \u067E\u06CC\u0627\u0645\u200C\u0647\u0627\u06CC \u0627\u062F\u0645\u06CC\u0646) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nCREATE TABLE IF NOT EXISTS effects_lib (\n  effect_id TEXT PRIMARY KEY,\n  label     TEXT,\n  source    TEXT DEFAULT 'harvested',\n  added_at  INTEGER NOT NULL\n);\n\n-- \u2500\u2500\u2500 \u062F\u0627\u062F\u0647\u200C\u0647\u0627\u06CC \u0633\u0627\u062E\u062A\u06AF\u06CC \u0627\u06CC\u062C\u0646\u062A\u06CC (datasets) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nCREATE TABLE IF NOT EXISTS data_rows (\n  id      INTEGER PRIMARY KEY AUTOINCREMENT,\n  dataset TEXT NOT NULL,\n  payload TEXT NOT NULL,\n  ts      INTEGER NOT NULL\n);\nCREATE INDEX IF NOT EXISTS idx_data_dataset ON data_rows(dataset, ts DESC);\n\n-- \u2500\u2500\u2500 \u0634\u0645\u0627\u0631\u0646\u062F\u0647\u200C\u0647\u0627\u06CC \u0633\u0647\u0645\u06CC\u0647 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nCREATE TABLE IF NOT EXISTS counters (\n  key    TEXT PRIMARY KEY,\n  value  INTEGER DEFAULT 0,\n  window INTEGER NOT NULL\n);\n";
@@ -30329,36 +30444,12 @@ var import_node_http = __toESM(require("node:http"), 1);
 var import_node_os = __toESM(require("node:os"), 1);
 var import_node_crypto6 = __toESM(require("node:crypto"), 1);
 init_jinx_sec();
-function loadDotEnv(file) {
-  const out = {};
-  try {
-    const abs = import_node_path.default.resolve(process.cwd(), file);
-    if (!import_node_fs.default.existsSync(abs)) return out;
-    for (const line of import_node_fs.default.readFileSync(abs, "utf8").split(/\r?\n/)) {
-      const t = line.trim();
-      if (!t || t.startsWith("#")) continue;
-      const eq2 = t.indexOf("=");
-      if (eq2 <= 0) continue;
-      const k = t.slice(0, eq2).trim();
-      let v = t.slice(eq2 + 1).trim();
-      if (v.startsWith('"') && v.endsWith('"') || v.startsWith("'") && v.endsWith("'")) {
-        v = v.slice(1, -1);
-      }
-      out[k] = v;
-    }
-  } catch {
-  }
-  return out;
-}
+var import_config3 = __toESM(require_config(), 1);
+init_errors();
+init_config();
+init_settings();
 function config() {
-  return { ...loadDotEnv("portable/.env"), ...processEnv() };
-}
-function processEnv() {
-  const out = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (typeof v === "string") out[k] = v;
-  }
-  return out;
+  return { ...import_config3.default.readEnv(process.cwd()), ...process.env };
 }
 function defaultDbPath() {
   return import_node_path.default.resolve(process.cwd(), "portable", "data", "jinx.db");
@@ -30409,8 +30500,14 @@ async function openNodeSqlite(dbPath) {
     engine: "node:sqlite",
     /** Consistent point-in-time snapshot (online backup). */
     backupTo(target) {
-      import_node_fs.default.rmSync(target, { force: true });
-      db.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
+      const temp = target + "." + import_node_crypto6.default.randomUUID() + ".tmp";
+      try {
+        db.exec(`VACUUM INTO '${temp.replace(/'/g, "''")}'`);
+        import_node_fs.default.chmodSync(temp, 384);
+        import_node_fs.default.renameSync(temp, target);
+      } finally {
+        import_node_fs.default.rmSync(temp, { force: true });
+      }
     },
     close() {
       try {
@@ -30481,7 +30578,7 @@ async function openSqlJs(dbPath) {
   }
   const timer = setInterval(tryFlush, 3e3);
   timer.unref();
-  process.on("exit", tryFlush);
+  process.prependListener("exit", tryFlush);
   return {
     engine: "sql.js",
     backupTo: snapshot,
@@ -30576,7 +30673,7 @@ function fmtLogArg(a) {
   if (a instanceof Error) return a.stack || a.message;
   if (typeof a === "string") return a;
   try {
-    return JSON.stringify(a);
+    return JSON.stringify(redactObject(a));
   } catch {
     return String(a);
   }
@@ -30626,8 +30723,9 @@ function installFileLogger(logDir, keepDays = 7) {
     for (const [name, tag] of [["log", "INFO"], ["warn", "WARN"], ["error", "ERR "]]) {
       const orig = console[name].bind(console);
       console[name] = (...args) => {
-        orig(...args);
-        write(tag, args);
+        const clean = args.map((arg) => redactSecrets(fmtLogArg(arg)));
+        orig(...clean);
+        write(tag, clean);
       };
     }
     prune();
@@ -31267,12 +31365,15 @@ async function startIngestion(opts) {
     }
     try {
       const t0 = Date.now();
-      const aiBase = String(env.JINX_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
+      const provider = activeProviderOf(await getConfig(env));
+      const aiBase = String(provider?.baseUrl || env.JINX_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
       const res = await fetch(aiBase + "/models", {
-        headers: { Authorization: "Bearer " + env.JINX_API_KEY },
+        headers: { Authorization: "Bearer " + (provider?.apiKey || env.JINX_API_KEY) },
         signal: AbortSignal.timeout(8e3)
       });
-      out.ai.ok = res.status < 500;
+      out.ai.ok = res.ok;
+      await res.body?.cancel().catch(() => {
+      });
       out.ai.detail = `HTTP ${res.status} \u2022 ${Date.now() - t0}ms`;
     } catch (e) {
       out.ai.detail = String(e && e.message || e);
@@ -31286,9 +31387,11 @@ async function startIngestion(opts) {
     return null;
   };
   const server = import_node_http.default.createServer((req, res) => {
-    const u = new URL(req.url, "http://localhost");
-    const p = stripBase(u.pathname);
     Promise.resolve().then(async () => {
+      const u = new URL(req.url, "http://localhost");
+      const p = stripBase(u.pathname);
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Referrer-Policy", "no-referrer");
       if (req.method === "GET" && p === "/health") {
         res.setHeader("Content-Type", "application/json; charset=utf-8");
         res.end(JSON.stringify({
@@ -31374,7 +31477,7 @@ async function startIngestion(opts) {
         const chunks = [];
         let totalBytes = 0;
         let tooLarge = false;
-        await new Promise((resolve) => {
+        await new Promise((resolve, reject) => {
           req.on("data", (c) => {
             totalBytes += c.length;
             if (totalBytes > MAX_HOOK_BYTES) {
@@ -31384,7 +31487,7 @@ async function startIngestion(opts) {
             chunks.push(c);
           });
           req.on("end", resolve);
-          req.on("error", resolve);
+          req.on("error", reject);
         });
         res.setHeader("Content-Type", "application/json; charset=utf-8");
         if (tooLarge) {
@@ -31398,6 +31501,7 @@ async function startIngestion(opts) {
           headers: req.headers,
           queryToken: u.searchParams.get("token") || ""
         });
+        if (out.ok && (out.queued || out.deduped)) db?.flush?.();
         res.statusCode = out.status || (out.ok ? 202 : 400);
         res.end(JSON.stringify({ ok: !!out.ok, queued: !!out.queued, deduped: !!out.deduped, filtered: !!out.filtered, eventId: out.eventId || null, error: out.error || void 0 }));
         if (out.ok && out.queued && !state.heartbeatInFlight) {
@@ -31499,12 +31603,21 @@ async function startIngestion(opts) {
           res.end("forbidden");
           return;
         }
-        let body = "";
-        req.setEncoding("utf8");
-        for await (const chunk of req) body += chunk;
+        const chunks = [];
+        let bytes = 0;
+        for await (const chunk of req) {
+          bytes += chunk.length;
+          if (bytes <= 1024 * 1024) chunks.push(chunk);
+        }
+        if (bytes > 1024 * 1024) {
+          res.statusCode = 413;
+          res.end("payload too large");
+          return;
+        }
         let update;
         try {
-          update = JSON.parse(body);
+          update = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (!Number.isSafeInteger(update?.update_id) || update.update_id < 0) throw new Error("invalid update");
         } catch {
           res.statusCode = 400;
           res.end("bad request");
@@ -31527,22 +31640,32 @@ async function startIngestion(opts) {
       }
     });
   });
-  await new Promise((r) => server.listen(port, () => r()));
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    const host = process.env.JINX_GATEWAY === "1" ? "127.0.0.1" : void 0;
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
   console.log(
     `[portable] http up on port ${port} \u2192 ${basePath || ""}/health${admin ? " \u2022 " + (basePath || "") + "/admin?t=\u2026 (\u067E\u0646\u0644 \u0645\u062F\u06CC\u0631\u06CC\u062A)" : ""}${mode === "webhook" ? " \u2022 /webhook" : ""}`
   );
   if (mode === "webhook") {
-    if (!webhookUrl) {
-      console.error("[portable] PORTABLE_MODE=webhook needs PORTABLE_WEBHOOK_URL (public https URL to this machine)");
-      process.exit(1);
+    try {
+      if (!webhookUrl || !secret) throw new Error("Webhook URL and secret are required");
+      const hook = await post("setWebhook", {
+        url: webhookUrl,
+        secret_token: secret,
+        allowed_updates: ALLOWED_UPDATES
+      });
+      if (!hook.json?.ok) throw new Error(`Telegram rejected setWebhook (HTTP ${hook.status})`);
+      console.log("[portable] Telegram webhook registered");
+      return server;
+    } catch (error) {
+      server.close();
+      throw error;
     }
-    const hook = await post("setWebhook", {
-      url: webhookUrl,
-      secret_token: secret,
-      allowed_updates: ALLOWED_UPDATES
-    });
-    console.log(`[portable] webhook registered \u2192 ${webhookUrl} (${hook.json && hook.json.ok ? "ok" : "FAILED"})`);
-    return;
   }
   console.log("[portable] Telegram long-polling started (works behind NAT \u2014 no domain needed)");
   let offset = 0;
@@ -31577,9 +31700,8 @@ async function startIngestion(opts) {
           post("getUpdates", { timeout: 25, offset, allowed_updates: ALLOWED_UPDATES }, 35e3),
           hardTimeout
         ]).finally(() => clearTimeout(pollTimer));
-        state.lastPollOk = Date.now();
-        if (!json.ok) {
-          const desc = String(json.description || `HTTP ${status}`);
+        if (!json?.ok || !Array.isArray(json.result)) {
+          const desc = String(json?.description || `HTTP ${status}`);
           if ((status === 409 || /conflict/i.test(desc)) && !clearedConflict) {
             clearedConflict = true;
             console.warn("[portable] an active webhook conflicts with polling \u2014 deleting it (this machine now receives all updates)");
@@ -31588,8 +31710,6 @@ async function startIngestion(opts) {
           }
           throw new Error(desc);
         }
-        backoff = 1e3;
-        stallWarned = false;
         let next = offset;
         try {
           for (const u of json.result || []) {
@@ -31600,6 +31720,9 @@ async function startIngestion(opts) {
         } finally {
           if (next !== offset) persistOffset(next);
         }
+        state.lastPollOk = Date.now();
+        backoff = 1e3;
+        stallWarned = false;
       } catch (e) {
         const msg = e && e.message ? e.message : String(e);
         console.error(`[portable] getUpdates error: ${msg} \u2014 retrying in ${Math.round(backoff / 1e3)}s`);
@@ -31617,43 +31740,69 @@ var shutdownHooks = [];
 function onShutdown(fn) {
   shutdownHooks.push(fn);
 }
-function installSingleInstance(dbPath) {
+function pidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
-    const lockPath = import_node_path.default.join(import_node_path.default.dirname(dbPath), ".instance.lock");
-    if (import_node_fs.default.existsSync(lockPath)) {
-      let skip = false;
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    if (error.code === "EPERM") return true;
+    throw error;
+  }
+}
+function installSingleInstance(dbPath) {
+  const dir = import_node_path.default.dirname(dbPath);
+  const lock = import_node_path.default.join(dir, ".instance.lock");
+  import_node_fs.default.mkdirSync(dir, { recursive: true });
+  try {
+    if (import_node_fs.default.statSync(lock, { throwIfNoEntry: false })?.isFile()) {
+      const previous = JSON.parse(import_node_fs.default.readFileSync(lock, "utf8") || "{}");
+      if (pidAlive(Number(previous.pid))) return false;
+      import_node_fs.default.unlinkSync(lock);
+    }
+  } catch (error) {
+    if (!["ENOENT", "EISDIR"].includes(error.code)) throw error;
+  }
+  const marker = process.pid + "-" + import_node_crypto6.default.randomUUID();
+  const candidate = import_node_fs.default.mkdtempSync(lock + "-");
+  try {
+    import_node_fs.default.writeFileSync(import_node_path.default.join(candidate, marker), "");
+    for (; ; ) {
       try {
-        const prev = JSON.parse(import_node_fs.default.readFileSync(lockPath, "utf8") || "{}");
-        const pid = Number(prev && prev.pid);
-        if (Number.isInteger(pid) && pid > 0) {
-          let alive = false;
-          try {
-            process.kill(pid, 0);
-            alive = true;
-          } catch (e) {
-            alive = e.code === "EPERM";
-          }
-          const stale = import_node_fs.default.statSync(lockPath).mtimeMs < Date.now() - 24 * 36e5;
-          if (alive && !stale) skip = true;
-        }
-      } catch {
+        import_node_fs.default.renameSync(candidate, lock);
+        break;
+      } catch (error) {
+        if (!["EEXIST", "ENOTEMPTY"].includes(error.code)) throw error;
       }
-      if (skip) {
-        console.log("[portable] another instance is still alive \u2014 this run exits (overlap guard; state is safe)");
-        process.exit(0);
+      let owners;
+      try {
+        owners = import_node_fs.default.readdirSync(lock);
+      } catch (error) {
+        if (error.code === "ENOENT") continue;
+        throw error;
+      }
+      for (const owner of owners) {
+        if (!/^\d+-[a-f0-9-]{36}$/.test(owner)) throw new Error("Unrecognized instance lock");
+        if (pidAlive(Number(owner.split("-")[0]))) return false;
+        import_node_fs.default.rmSync(import_node_path.default.join(lock, owner), { force: true });
       }
     }
-    import_node_fs.default.mkdirSync(import_node_path.default.dirname(lockPath), { recursive: true });
-    import_node_fs.default.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: Date.now() }));
-    process.on("exit", () => {
-      try {
-        import_node_fs.default.unlinkSync(lockPath);
-      } catch {
-      }
-    });
-  } catch (e) {
-    console.warn("[portable] single-instance guard unavailable:", e && e.message);
+  } finally {
+    import_node_fs.default.rmSync(import_node_path.default.join(candidate, marker), { force: true });
+    try {
+      import_node_fs.default.rmdirSync(candidate);
+    } catch {
+    }
   }
+  process.on("exit", () => {
+    try {
+      import_node_fs.default.unlinkSync(import_node_path.default.join(lock, marker));
+      import_node_fs.default.rmdirSync(lock);
+    } catch {
+    }
+  });
+  return true;
 }
 function installMaxLife(ms) {
   const t = Number(ms);
@@ -31683,6 +31832,7 @@ init_config();
 init_cortex_v9();
 
 // src/do/chats.js
+init_serialize();
 init_ssrf();
 var SEEN_MAX = 256;
 function perUpdateGuardMs(env) {
@@ -31717,9 +31867,8 @@ var JinxChat = class {
   /** Persist + dedup an update, then wake the processor. Returns instantly —
    *  long AI generations never ride on this HTTP request. */
   async enqueue(update) {
-    const { chatIdOf: chatIdOf2 } = await Promise.resolve().then(() => (init_serialize(), serialize_exports));
-    if (!chatIdOf2(update)) return;
-    const id = Number(update.update_id) || Date.now();
+    if (!chatIdOf(update)) return;
+    const id = Number.isSafeInteger(update.update_id) ? update.update_id : Date.now();
     const key = `q:${String(id).padStart(14, "0")}`;
     const seen = await this.state.storage.get("seen") || [];
     if (seen.includes(id)) return;
@@ -31727,21 +31876,8 @@ var JinxChat = class {
       await this.state.storage.setAlarm(Date.now());
       return;
     }
-    if (update.callback_query && /^x:(appr|mode|dm):/.test(String(update.callback_query.data || ""))) {
-      this.handle(update).catch((e) => console.error("chat do sec callback failed", e));
-      await this.markSeen(id);
-      return;
-    }
-    if (update.stopped_message_generation) {
+    if (isInterrupt(update)) {
       await this.handle(update);
-      await this.markSeen(id);
-      return;
-    }
-    const stopText = (update.message?.text || "").trim().toLowerCase();
-    if (update.message && !update.message.from?.is_bot && !update.message.via_bot && (stopText === "/stop" || stopText.startsWith("/stop@") || stopText === "/cancel" || stopText.startsWith("/cancel@") || stopText === "\u0628\u0627\u06CC\u0633\u062A")) {
-      const { setCancellation: setCancellation2 } = await Promise.resolve().then(() => (init_settings(), settings_exports));
-      await setCancellation2(this.env, update.message.chat.id, 120).catch(() => {
-      });
       await this.markSeen(id);
       return;
     }
@@ -31757,17 +31893,16 @@ var JinxChat = class {
     await this.drainOne();
   }
   async handle(update, resume) {
-    const { serialize: serialize2 } = await Promise.resolve().then(() => (init_serialize(), serialize_exports));
-    return await serialize2(this.env, update, resume);
+    return serialize(this.env, update, resume);
   }
   async drainOne() {
     const items = await this.state.storage.list({ prefix: "q:", limit: 1 });
     if (!items.size) return;
     const [key, value] = items.entries().next().value;
     const update = value;
-    const uid2 = Number(update.update_id) || 0;
+    const uid2 = Number(key.slice(2));
     const ckptKey = `ckpt:${uid2}`;
-    const resume = uid2 ? await this.state.storage.get(ckptKey) : void 0;
+    const resume = await this.state.storage.get(ckptKey);
     let guardTimer = null;
     let res = null;
     try {
@@ -31810,7 +31945,7 @@ var JinxChat = class {
       await this.state.storage.setAlarm(Date.now());
       return;
     }
-    if (uid2) await this.state.storage.delete(ckptKey).catch(() => {
+    await this.state.storage.delete(ckptKey).catch(() => {
     });
     await this.state.storage.delete(key);
     await this.markSeen(uid2);
@@ -31818,7 +31953,7 @@ var JinxChat = class {
     if (rest.size) await this.state.storage.setAlarm(Date.now());
   }
   async markSeen(id) {
-    if (!id) return;
+    if (!Number.isSafeInteger(id)) return;
     const seen = await this.state.storage.get("seen") || [];
     seen.push(id);
     await this.state.storage.put("seen", seen.slice(-SEEN_MAX));
@@ -31926,11 +32061,15 @@ async function main() {
   installCrashGuard();
   const dbPath = cfg.JINX_PORTABLE_DB || defaultDbPath();
   installFileLogger(import_node_path2.default.join(import_node_path2.default.dirname(dbPath), "logs"));
-  installSingleInstance(dbPath);
+  if (!installSingleInstance(dbPath)) {
+    console.log("[portable] another instance is still alive \u2014 skipping this boot");
+    process.exit(0);
+  }
   installMaxLife(cfg.PORTABLE_MAX_LIFE_MS);
   const db = await openDatabase(dbPath);
   console.log(`[portable] database (${db.engine}) \u2192 ${dbPath}`);
   applyMigrations(db, MIGRATIONS);
+  db.prepare("UPDATE autonomous_events SET status='failed', result_note='interrupted', processed_at=? WHERE status='processing'").run(Math.floor(Date.now() / 1e3));
   try {
     JinxSec.applyMigrations(db);
   } catch (e) {

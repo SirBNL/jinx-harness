@@ -136,6 +136,9 @@ Just write anything \u2014 or start from /menu.`;
           return;
         }
         const isWh = kind === "webhook";
+        if (isWh && msg.chat.type !== "private") {
+          return say(env, msg.chat.id, fa ? "برای محافظت از کلید وب‌هوک، این دستور را در پیوی بات بفرست." : "Create the webhook in a private chat to keep its secret private.");
+        }
         const targetUrl = isWh ? "" : (subParts[2] || "");
         const conditionExpr = isWh ? "" : subParts.slice(3).join(" ");
         const name = isWh ? (subParts.slice(2).join(" ") || "Inbound Webhook") : (targetUrl.replace(/^https?:\/\//i, "").slice(0, 48) || kind);
@@ -1016,16 +1019,17 @@ async function handleUserCallback(env, cb) {
     return;
   }
   if (data.startsWith("u:w:")) {
+    const isAdmin = (await getSnapshot(env)).admin_id === from.id;
     const [, , action, wid] = data.split(":");
     if (wid) {
       if (action === "pause" || action === "resume") {
-        const res = await toggleWatcher(env, wid, action === "resume", { userId: from.id, chatId, isAdmin: false, reason: action === "pause" ? "Paused via button" : null });
+        const res = await toggleWatcher(env, wid, action === "resume", { userId: from.id, chatId, isAdmin, reason: action === "pause" ? "Paused via button" : null });
         await answerCallback(env, cb.id, res.ok ? (action === "resume" ? (fa ? "▶️ فعال شد" : "▶️ Resumed") : (fa ? "⏸ متوقف شد" : "⏸ Paused")) : (fa ? "یافت نشد" : "Not found"));
       } else if (action === "del") {
-        const res = await deleteWatcher(env, wid, { userId: from.id, chatId, isAdmin: false });
+        const res = await deleteWatcher(env, wid, { userId: from.id, chatId, isAdmin });
         await answerCallback(env, cb.id, res.ok ? (fa ? "🗑 حذف شد" : "🗑 Deleted") : (fa ? "یافت نشد" : "Not found"));
       }
-      const list = await listWatchers(env, { userId: from.id, chatId, isAdmin: false });
+      const list = await listWatchers(env, { userId: from.id, chatId, isAdmin });
       const body = list.length
         ? (fa ? "👁 <b>دیده‌بان‌های ۲۴/۷ بدون مصرف توکن</b>\n\n" : "👁 <b>Zero-Token 24/7 Watchers</b>\n\n") +
           list.slice(0, 12).map((w) => `${w.enabled ? "🟢" : "⏸"} <code>${escHtml(w.id)}</code> [<b>${escHtml(w.kind)}</b>] ${escHtml(w.name)} • 🔔 ${w.trigger_count}`).join("\n")

@@ -7,36 +7,13 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { JinxSec } from "../src/security/jinx-sec.js";
 
-function loadDotEnv(file) {
-  const out = {};
-  try {
-    const abs = path.resolve(process.cwd(), file);
-    if (!fs.existsSync(abs)) return out;
-    for (const line of fs.readFileSync(abs, "utf8").split(/\r?\n/)) {
-      const t = line.trim();
-      if (!t || t.startsWith("#")) continue;
-      const eq2 = t.indexOf("=");
-      if (eq2 <= 0) continue;
-      const k = t.slice(0, eq2).trim();
-      let v = t.slice(eq2 + 1).trim();
-      if (v.startsWith('"') && v.endsWith('"') || v.startsWith("'") && v.endsWith("'")) {
-        v = v.slice(1, -1);
-      }
-      out[k] = v;
-    }
-  } catch {
-  }
-  return out;
-}
+import bootstrap from "./config.cjs";
+import { redactObject, redactSecrets } from "../src/core/errors.js";
+import { activeProviderOf } from "../src/core/config.js";
+import { getConfig } from "../src/lib/settings.js";
+
 function config() {
-  return { ...loadDotEnv("portable/.env"), ...processEnv() };
-}
-function processEnv() {
-  const out = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (typeof v === "string") out[k] = v;
-  }
-  return out;
+  return { ...bootstrap.readEnv(process.cwd()), ...process.env };
 }
 function defaultDbPath() {
   return path.resolve(process.cwd(), "portable", "data", "jinx.db");
@@ -88,8 +65,15 @@ async function openNodeSqlite(dbPath) {
     engine: "node:sqlite",
     /** Consistent point-in-time snapshot (online backup). */
     backupTo(target) {
-      fs.rmSync(target, { force: true });
-      db.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
+      // A failed repeat backup must leave today's last good copy intact.
+      const temp = target + "." + crypto.randomUUID() + ".tmp";
+      try {
+        db.exec(`VACUUM INTO '${temp.replace(/'/g, "''")}'`);
+        fs.chmodSync(temp, 0o600);
+        fs.renameSync(temp, target);
+      } finally {
+        fs.rmSync(temp, { force: true });
+      }
     },
     close() {
       try {
@@ -164,7 +148,7 @@ async function openSqlJs(dbPath) {
   }
   const timer = setInterval(tryFlush, 3000);
   timer.unref();
-  process.on("exit", tryFlush);
+  process.prependListener("exit", tryFlush); // persist before releasing the instance lock
   return {
     engine: "sql.js",
     backupTo: snapshot,
@@ -263,7 +247,7 @@ function fmtLogArg(a) {
   if (a instanceof Error) return a.stack || a.message;
   if (typeof a === "string") return a;
   try {
-    return JSON.stringify(a);
+    return JSON.stringify(redactObject(a));
   } catch {
     return String(a);
   }
@@ -313,8 +297,9 @@ function installFileLogger(logDir, keepDays = 7) {
     for (const [name, tag] of [["log", "INFO"], ["warn", "WARN"], ["error", "ERR "]]) {
       const orig = console[name].bind(console);
       console[name] = (...args) => {
-        orig(...args);
-        write(tag, args);
+        const clean = args.map(arg => redactSecrets(fmtLogArg(arg)));
+        orig(...clean);
+        write(tag, clean);
       };
     }
     prune();
@@ -956,12 +941,14 @@ async function startIngestion(opts) {
     }
     try {
       const t0 = Date.now();
-      const aiBase = String(env.JINX_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
+      const provider = activeProviderOf(await getConfig(env));
+      const aiBase = String(provider?.baseUrl || env.JINX_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
       const res = await fetch(aiBase + "/models", {
-        headers: { Authorization: "Bearer " + env.JINX_API_KEY },
+        headers: { Authorization: "Bearer " + (provider?.apiKey || env.JINX_API_KEY) },
         signal: AbortSignal.timeout(8e3)
       });
-      out.ai.ok = res.status < 500;
+      out.ai.ok = res.ok;
+      await res.body?.cancel().catch(() => {});
       out.ai.detail = `HTTP ${res.status} \u2022 ${Date.now() - t0}ms`;
     } catch (e) {
       out.ai.detail = String(e && e.message || e);
@@ -975,9 +962,11 @@ async function startIngestion(opts) {
     return null;
   };
   const server = _http.createServer((req, res) => {
-    const u = new URL(req.url, "http://localhost");
-    const p = stripBase(u.pathname);
     Promise.resolve().then(async () => {
+      const u = new URL(req.url, "http://localhost");
+      const p = stripBase(u.pathname);
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Referrer-Policy", "no-referrer");
       if (req.method === "GET" && p === "/health") {
         res.setHeader("Content-Type", "application/json; charset=utf-8");
         res.end(JSON.stringify({
@@ -1060,7 +1049,7 @@ async function startIngestion(opts) {
         const chunks = [];
         let totalBytes = 0;
         let tooLarge = false;
-        await new Promise((resolve) => {
+        await new Promise((resolve, reject) => {
           req.on("data", (c) => {
             totalBytes += c.length;
             if (totalBytes > MAX_HOOK_BYTES) {
@@ -1070,7 +1059,7 @@ async function startIngestion(opts) {
             chunks.push(c);
           });
           req.on("end", resolve);
-          req.on("error", resolve);
+          req.on("error", reject);
         });
         res.setHeader("Content-Type", "application/json; charset=utf-8");
         if (tooLarge) {
@@ -1084,6 +1073,7 @@ async function startIngestion(opts) {
           headers: req.headers,
           queryToken: u.searchParams.get("token") || ""
         });
+        if (out.ok && (out.queued || out.deduped)) db?.flush?.();
         res.statusCode = out.status || (out.ok ? 202 : 400);
         res.end(JSON.stringify({ ok: !!out.ok, queued: !!out.queued, deduped: !!out.deduped, filtered: !!out.filtered, eventId: out.eventId || null, error: out.error || void 0 }));
         if (out.ok && out.queued && !state.heartbeatInFlight) {
@@ -1184,12 +1174,22 @@ async function startIngestion(opts) {
           res.end("forbidden");
           return;
         }
-        let body = "";
-        req.setEncoding("utf8");
-        for await (const chunk of req) body += chunk;
+        // Telegram sends file IDs and metadata, never the attachment bytes.
+        const chunks = [];
+        let bytes = 0;
+        for await (const chunk of req) {
+          bytes += chunk.length;
+          if (bytes <= 1024 * 1024) chunks.push(chunk);
+        }
+        if (bytes > 1024 * 1024) {
+          res.statusCode = 413;
+          res.end("payload too large");
+          return;
+        }
         let update;
         try {
-          update = JSON.parse(body);
+          update = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (!Number.isSafeInteger(update?.update_id) || update.update_id < 0) throw new Error("invalid update");
         } catch {
           res.statusCode = 400;
           res.end("bad request");
@@ -1214,22 +1214,32 @@ async function startIngestion(opts) {
       }
     });
   });
-  await new Promise((r) => server.listen(port, () => r()));
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    const host = process.env.JINX_GATEWAY === "1" ? "127.0.0.1" : undefined;
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
   console.log(
     `[portable] http up on port ${port} \u2192 ${basePath || ""}/health${admin ? " \u2022 " + (basePath || "") + "/admin?t=\u2026 (\u067E\u0646\u0644 \u0645\u062F\u06CC\u0631\u06CC\u062A)" : ""}${mode === "webhook" ? " \u2022 /webhook" : ""}`
   );
   if (mode === "webhook") {
-    if (!webhookUrl) {
-      console.error("[portable] PORTABLE_MODE=webhook needs PORTABLE_WEBHOOK_URL (public https URL to this machine)");
-      process.exit(1);
+    try {
+      if (!webhookUrl || !secret) throw new Error("Webhook URL and secret are required");
+      const hook = await post("setWebhook", {
+        url: webhookUrl,
+        secret_token: secret,
+        allowed_updates: ALLOWED_UPDATES
+      });
+      if (!hook.json?.ok) throw new Error(`Telegram rejected setWebhook (HTTP ${hook.status})`);
+      console.log("[portable] Telegram webhook registered");
+      return server;
+    } catch (error) {
+      server.close();
+      throw error;
     }
-    const hook = await post("setWebhook", {
-      url: webhookUrl,
-      secret_token: secret,
-      allowed_updates: ALLOWED_UPDATES
-    });
-    console.log(`[portable] webhook registered \u2192 ${webhookUrl} (${hook.json && hook.json.ok ? "ok" : "FAILED"})`);
-    return;
   }
   console.log("[portable] Telegram long-polling started (works behind NAT \u2014 no domain needed)");
   let offset = 0;
@@ -1264,9 +1274,8 @@ async function startIngestion(opts) {
           post("getUpdates", { timeout: 25, offset, allowed_updates: ALLOWED_UPDATES }, 35000),
           hardTimeout
         ]).finally(() => clearTimeout(pollTimer));
-        state.lastPollOk = Date.now();
-        if (!json.ok) {
-          const desc = String(json.description || `HTTP ${status}`);
+        if (!json?.ok || !Array.isArray(json.result)) {
+          const desc = String(json?.description || `HTTP ${status}`);
           if ((status === 409 || /conflict/i.test(desc)) && !clearedConflict) {
             clearedConflict = true;
             console.warn("[portable] an active webhook conflicts with polling \u2014 deleting it (this machine now receives all updates)");
@@ -1275,8 +1284,6 @@ async function startIngestion(opts) {
           }
           throw new Error(desc);
         }
-        backoff = 1e3;
-        stallWarned = false;
         // Acknowledge only the accepted prefix of the batch, even when
         // enqueueing a subsequent update fails. Persist once per poll.
         let next = offset;
@@ -1289,6 +1296,9 @@ async function startIngestion(opts) {
         } finally {
           if (next !== offset) persistOffset(next);
         }
+        state.lastPollOk = Date.now();
+        backoff = 1e3;
+        stallWarned = false;
       } catch (e) {
         const msg = e && e.message ? e.message : String(e);
         console.error(`[portable] getUpdates error: ${msg} \u2014 retrying in ${Math.round(backoff / 1e3)}s`);
@@ -1306,43 +1316,70 @@ var shutdownHooks = [];
 function onShutdown(fn) {
   shutdownHooks.push(fn);
 }
-function installSingleInstance(dbPath) {
+function pidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
-    const lockPath = path.join(path.dirname(dbPath), ".instance.lock");
-    if (fs.existsSync(lockPath)) {
-      let skip = false;
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    if (error.code === "EPERM") return true;
+    throw error;
+  }
+}
+
+function installSingleInstance(dbPath) {
+  const dir = path.dirname(dbPath);
+  const lock = path.join(dir, ".instance.lock");
+  fs.mkdirSync(dir, { recursive: true });
+  // Respect a live lock from the previous file-based implementation.
+  try {
+    if (fs.statSync(lock, { throwIfNoEntry: false })?.isFile()) {
+      const previous = JSON.parse(fs.readFileSync(lock, "utf8") || "{}");
+      if (pidAlive(Number(previous.pid))) return false;
+      fs.unlinkSync(lock);
+    }
+  } catch (error) {
+    // A concurrent boot may already have replaced the legacy file.
+    if (!["ENOENT", "EISDIR"].includes(error.code)) throw error;
+  }
+  // Publish a non-empty directory atomically. Two racing cron/CGI boots
+  // cannot both rename over it. Cleanup removes only the exact owner marker
+  // we observed, never a successor's lock, even after a long uptime.
+  const marker = process.pid + "-" + crypto.randomUUID();
+  const candidate = fs.mkdtempSync(lock + "-");
+  try {
+    fs.writeFileSync(path.join(candidate, marker), "");
+    for (;;) {
       try {
-        const prev = JSON.parse(fs.readFileSync(lockPath, "utf8") || "{}");
-        const pid = Number(prev && prev.pid);
-        if (Number.isInteger(pid) && pid > 0) {
-          let alive = false;
-          try {
-            process.kill(pid, 0);
-            alive = true;
-          } catch (e) {
-            alive = e.code === "EPERM";
-          }
-          const stale = fs.statSync(lockPath).mtimeMs < Date.now() - 24 * 36e5;
-          if (alive && !stale) skip = true;
-        }
-      } catch {
+        fs.renameSync(candidate, lock);
+        break;
+      } catch (error) {
+        if (!["EEXIST", "ENOTEMPTY"].includes(error.code)) throw error;
       }
-      if (skip) {
-        console.log("[portable] another instance is still alive \u2014 this run exits (overlap guard; state is safe)");
-        process.exit(0);
+      let owners;
+      try { owners = fs.readdirSync(lock); }
+      catch (error) {
+        if (error.code === "ENOENT") continue;
+        throw error;
+      }
+      for (const owner of owners) {
+        if (!/^\d+-[a-f0-9-]{36}$/.test(owner)) throw new Error("Unrecognized instance lock");
+        if (pidAlive(Number(owner.split("-")[0]))) return false;
+        fs.rmSync(path.join(lock, owner), { force: true });
       }
     }
-    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: Date.now() }));
-    process.on("exit", () => {
-      try {
-        fs.unlinkSync(lockPath);
-      } catch {
-      }
-    });
-  } catch (e) {
-    console.warn("[portable] single-instance guard unavailable:", e && e.message);
+  } finally {
+    fs.rmSync(path.join(candidate, marker), { force: true });
+    try { fs.rmdirSync(candidate); } catch { /* already renamed */ }
   }
+  process.on("exit", () => {
+    try {
+      fs.unlinkSync(path.join(lock, marker));
+      fs.rmdirSync(lock);
+    } catch { /* another process may already own the lock */ }
+  });
+  return true;
 }
 function installMaxLife(ms) {
   const t = Number(ms);

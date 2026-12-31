@@ -25,7 +25,7 @@ import { composeRichDoc, harvestUrls, hasImageRefs, imageUrlsOf, splitImageRefs,
 import { clearCancellation, getSnapshot, isCancelled } from "../lib/settings.js";
 import { TOOL_SLOT, premiumMap, resolveSlot, slotBindings } from "../lib/slots.js";
 import { sendChatAction, sendDocument, sendDraft, sendMessage, sendPhotoByUrl, sendRawText, sendRichDraft, sendRichMessage, answerGuestQuery } from "../lib/tg.js";
-import { recordCompactionEvent, recordTokenUsage } from "../lib/tokens.js";
+import { BACKGROUND_SOURCES, recordCompactionEvent, recordTokenUsage } from "../lib/tokens.js";
 import { draftId, escHtml, isRtlText, now, pickLang, sleep, truncate } from "../lib/util.js";
 import { JinxSec } from "../security/jinx-sec.js";
 import { catalogLines } from "../skills/index.js";
@@ -179,6 +179,7 @@ async function runAgent(env, req) {
     user: req.user,
     admin,
     source: req.source,
+    answerWidget: req.answerWidget,
     files: /* @__PURE__ */ new Map(),
     state: {},
     toolCalls: resume?.toolCalls ?? 0,
@@ -203,7 +204,7 @@ async function runAgent(env, req) {
   if (resume?.planWidget) ctx.state.planWidget = resume.planWidget;
   if (resume?.planTitle) ctx.state.planTitle = resume.planTitle;
   if (resume?.askSeq) ctx.state.askSeq = resume.askSeq;
-  const isBgJob = req.source === "job" || req.source === "autonomous" || req.source === "mission";
+  const isBgJob = BACKGROUND_SOURCES.includes(req.source);
   let history = [];
   if (!resume) {
     if (isBgJob) {
@@ -453,7 +454,7 @@ async function runAgent(env, req) {
   let continuationRounds = resume?.continuationRounds ?? 0;
   const ckptWindowMs = checkpointWindowMs(env);
   const ckptRounds = resume?.rounds ?? 0;
-  const canResume = !!env.CHAT_WORKER && (req.source === "private" || req.source === "group") && !req.guestQueryId && !req.taskId;
+  const canResume = !!env.CHAT_WORKER && !req.answerWidget && (req.source === "private" || req.source === "group") && !req.guestQueryId && !req.taskId;
   let checkpointOut = null;
   const packCheckpoint = (overrides = {}) => {
     const trimmed = msgs.map((m) => {
@@ -539,7 +540,7 @@ async function runAgent(env, req) {
       chatId: req.chat.id,
       model: sumRes.model || modelSpec.model || cfg.agent.model || env.JINX_MODEL || "",
       modelSpec,
-      source: "compact",
+      source: isBgJob ? req.source : "compact",
       usage: sumRes.usage,
       estimatedPrompt: estSumPrompt,
       estimatedCompletion: estimateMessageTokens(sumRes.message),
@@ -1501,7 +1502,7 @@ async function runAgent(env, req) {
     if (req.source === "private" || req.source === "group" || (isBgJob && delivered)) {
       await env.DB.prepare("INSERT INTO messages (chat_id, user_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)").bind(req.chat.id, null, "assistant", finalText.slice(0, 12e3), now(), JSON.stringify({ source: req.source, tools: ctx.toolCalls, via: deliveredHow })).run();
     }
-    if ((guest || req.taskRun) && !delivered) {
+    if ((guest || isBgJob) && !delivered) {
       return { ok: false, deliveryFailed: true, iterations, toolCalls: ctx.toolCalls };
     }
     void logEvent(env, {

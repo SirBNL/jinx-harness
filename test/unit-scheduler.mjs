@@ -8,10 +8,12 @@ import { runDueTasks } from "../src/bot/scheduler.js";
 import { JinxEngine } from "../src/do/engine.js";
 import {
   autonomousTick, createMission, createWatcher, enqueueDigestItem, flushDigestForUser,
-  flushDueDigests, ingestWebhook, saveAutonomyPrefs
+  flushDueDigests, ingestWebhook, saveAutonomyPrefs, listWatchers, toggleWatcher, deleteWatcher,
+  listMissions, updateMissionState, updateMissionStatus, enqueueAutonomousEvent, checkBackgroundTokenBudget
 } from "../src/lib/autonomous.js";
 import { advanceRecurring, computeNext } from "../src/lib/schedule.js";
-import { bustCache, defaultSettings } from "../src/lib/settings.js";
+import { checkDailyTokenBudget } from "../src/core/access.js";
+import { bustCache, defaultSettings, saveConfig, getConfig } from "../src/lib/settings.js";
 import { cancelTask, postponeTask } from "../src/lib/tasks.js";
 import { now } from "../src/lib/util.js";
 import { JinxSec } from "../src/security/jinx-sec.js";
@@ -407,4 +409,97 @@ test("admin heartbeat credentials are only returned to the private admin chat", 
   assert.doesNotMatch(calls.at(-1).params.text, /private-test-token/);
   await handleCommand(env, { from, chat: { id: 25, type: "private" } }, "/cron", true);
   assert.match(calls.at(-1).params.text, /private-test-token/);
+});
+
+for (const open of [openDatabase, openSqlJs]) {
+  test(open.name + " scopes watcher and mission controls to the chat and owner, including concurrent state changes", async t => {
+    const { env, db } = await fixture(t, open);
+    const group = { userId: 25, chatId: -100 };
+    const stranger = { ...group, userId: 26 };
+    const admin = { ...stranger, isAdmin: true };
+    const { watcher } = await createWatcher(env, { ...group, kind: "url", targetUrl: "https://example.com" });
+    assert.equal((await createWatcher(env, { ...group, kind: "webhook" })).ok, false);
+    const { mission } = await createMission(env, { ...group, goal: "summarize" });
+    for (const scope of [stranger, owner, { ...owner, isAdmin: true }]) {
+      assert.equal((await listWatchers(env, scope)).length, 0);
+      assert.equal((await listMissions(env, scope)).length, 0);
+      assert.equal((await toggleWatcher(env, watcher.id, false, scope)).ok, false);
+      assert.equal((await deleteWatcher(env, watcher.id, scope)).ok, false);
+      assert.equal((await updateMissionStatus(env, mission.id, "completed", scope)).ok, false);
+      assert.equal((await updateMissionState(env, mission.id, { bad: true }, scope)).ok, false);
+    }
+    assert.equal((await listWatchers(env, admin)).length, 1);
+    assert.equal((await listMissions(env, group)).length, 1);
+    const update = patch => updateMissionState(env, mission.id, patch, group);
+    const changes = await Promise.all([update({ first: true }), update({ second: 2 })]);
+    assert.ok(changes.every(r => r.ok));
+    assert.equal((await update({ large: "x".repeat(16000) })).ok, false);
+    assert.deepEqual(JSON.parse(db.prepare("SELECT state_json FROM missions").get().state_json), { first: true, second: 2 });
+    assert.equal((await deleteWatcher(env, watcher.id, admin)).ok, true);
+    assert.equal((await updateMissionStatus(env, mission.id, "completed", group)).ok, true);
+  });
+
+  test(open.name + " separates interactive and background spending and merges simultaneous admin settings", async t => {
+    const { env, db, cfg, tick, insert, task } = await fixture(t, open);
+    await Promise.all([saveConfig(env, { tools: { web_search: false } }), saveConfig(env, { agent: { stream: false } })]);
+    const settings = await getConfig(env);
+    assert.equal(settings.tools.web_search, false);
+    assert.equal(settings.agent.stream, false);
+    cfg.quota.tokens_per_day = 100;
+    const usage = db.prepare("INSERT INTO token_usage(user_id,ts,hour_bucket,source,total_tokens) VALUES (25,?,0,?,?)");
+    usage.run(now(), "mission", 200);
+    usage.run(now() - 86401, "private", 500);
+    assert.equal((await checkDailyTokenBudget(env, 25, 100, false)).used, 0);
+    usage.run(now(), "private", 150);
+    assert.equal((await checkDailyTokenBudget(env, 25, 100, false)).ok, false);
+    assert.equal((await checkBackgroundTokenBudget(env, 25)).used, 200);
+    const id = insert("job", { goal: "run" });
+    await tick(async () => ({ ok: true, finalText: "completed" }));
+    assert.equal(task(id).status, "done");
+  });
+}
+
+test("a paused watcher stays paused even when an in-flight check fails", async t => {
+  const { env, db } = await fixture(t);
+  const { watcher } = await createWatcher(env, { ...owner, kind: "url", targetUrl: "https://example.com" });
+  let checked = false;
+  await autonomousTick(env, { fetcher: async () => {
+    checked = true;
+    await toggleWatcher(env, watcher.id, false, owner);
+    throw new Error("late failure");
+  } });
+  assert.equal(checked, true);
+  assert.equal(db.prepare("SELECT enabled FROM watchers").get().enabled, 0);
+});
+
+test("a failed agent run is never marked silent and revoked users do not trigger the model", async t => {
+  const { env, db } = await fixture(t);
+  const enqueue = dedupHash => enqueueAutonomousEvent(env, {
+    ...owner, sourceType: "webhook", sourceId: "w_1", dedupHash, title: "change", urgency: "urgent"
+  });
+  let runs = 0;
+  const tick = () => autonomousTick(env, { agentRunner: async () => {
+    runs++;
+    return { ok: false, deliveryFailed: true };
+  } });
+  await enqueue("change1");
+  await tick();
+  assert.equal(db.prepare("SELECT status FROM autonomous_events").get().status, "failed");
+  await enqueue("change2");
+  await createMission(env, { ...owner, goal: "update", runImmediately: true });
+  await saveConfig(env, { access_mode: "admin_only" });
+  await tick();
+  assert.equal(runs, 1);
+  assert.equal(db.prepare("SELECT runs_today FROM missions").get().runs_today, 0);
+});
+
+test("queued digests beyond the first twenty disabled recipients still get delivered", async t => {
+  const { env, calls } = await fixture(t);
+  for (let id = 1; id <= 21; id++) {
+    await saveAutonomyPrefs(env, id, id, { digest_enabled: id === 21, digest_time: "00:00" });
+    await enqueueDigestItem(env, { userId: id, chatId: id, title: "Test", body: "change" });
+  }
+  assert.equal(await flushDueDigests(env), 0);
+  assert.equal(await flushDueDigests(env), 1);
+  assert.equal(calls[0].params.chat_id, 21);
 });

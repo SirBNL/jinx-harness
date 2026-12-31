@@ -30,9 +30,9 @@ AddHandler cgi-script .cgi
 </IfModule>
 
 # no mod_rewrite? at least keep secrets secret
-<FilesMatch "^\.(env|htaccess)$">
+<FilesMatch "^(\.env(\..*)?|\.htaccess|setup-key\.txt(\..*)?)$">
   Require all denied
 </FilesMatch>
-<FilesMatch "\.(db|log|cjs|json|tar\.xz|wasm)$">
+<FilesMatch "\.(db(-wal|-shm|-journal)?|tmp|log|cjs|json|tar\.xz|wasm)$">
   Require all denied
 </FilesMatch>

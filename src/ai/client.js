@@ -1,5 +1,6 @@
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/ai/client.js
 
+import { activeProviderOf } from "../core/config.js";
 import { tg } from "../lib/tg.js";
 
 
@@ -32,7 +33,7 @@ function mayContainThink(s) {
   return /<think|<reasoning/i.test(s) || /^\s*</.test(s);
 }
 function endpoint(env, p) {
-  return (p && p.baseUrl || env.JINX_BASE_URL || "https://api.openai.com/v1") + "/chat/completions";
+  return (p?.baseUrl || env.JINX_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "") + "/chat/completions";
 }
 function fallbackProvider(env) {
   const url = env.JINX_FALLBACK_URL;
@@ -62,17 +63,6 @@ function jinxAliasOf(env) {
   return typeof a === "string" && a.trim() ? a.trim() : (env && env.JINX_MODEL || "AI");
 }
 // ─── Panel provider registry — admin-switchable AI providers (v9.1) ───
-function activeProviderOf(cfg) {
-  try {
-    const pv = cfg && cfg.providers;
-    if (!pv || !Array.isArray(pv.list) || !pv.activeId) return null;
-    const p = pv.list.find((x) => x && x.id === pv.activeId);
-    if (!p || !p.baseUrl || !p.apiKey) return null;
-    return { baseUrl: String(p.baseUrl).replace(/\/+$/, ""), apiKey: String(p.apiKey), model: p.model ? String(p.model) : null, name: p.name ? String(p.name) : "" };
-  } catch {
-    return null;
-  }
-}
 function providerListOf(cfg) {
   const pv = cfg && cfg.providers;
   if (!pv || !Array.isArray(pv.list)) return { list: [], activeId: null };
@@ -189,7 +179,7 @@ function jinxPoolKeys(env) {
   if (!raw.trim()) return [];
   if (JINX_KEY_POOL.cfg !== raw) {
     JINX_KEY_POOL.cfg = raw;
-    JINX_KEY_POOL.keys = raw.split(",").map((k) => k.trim()).filter(Boolean).map((key, idx) => ({ key, idx, cooldownUntil: 0, errorCount: 0, lastUsedAt: 0 }));
+    JINX_KEY_POOL.keys = [...new Set(raw.split(",").map((k) => k.trim()).filter(Boolean))].map((key, idx) => ({ key, idx, cooldownUntil: 0, errorCount: 0, lastUsedAt: 0 }));
   }
   return JINX_KEY_POOL.keys;
 }
@@ -296,7 +286,8 @@ function assembleToolCalls(pieces) {
 async function guardedFetch(env, req, body, opts, p) {
   const { idleMs, totalMs, hardMs } = timeouts(env);
   const startedAt = Date.now();
-  const hardAt = req.deadlineAt && req.deadlineAt > startedAt + 1e3 ? req.deadlineAt : startedAt + hardMs;
+  const hardAt = Math.min(req.deadlineAt || Infinity, startedAt + hardMs);
+  if (hardAt <= startedAt) throw new StreamFailure("total", "Model call deadline already expired");
   const ac = new AbortController();
   let reason = null;
   const fail = (fallbackKind, why, partial = "") => {
@@ -369,10 +360,10 @@ async function guardedFetch(env, req, body, opts, p) {
 }
 async function streamOnce(env, body, req, p) {
   const { res, done, poke, fail } = await guardedFetch(env, req, body, { idle: true }, p);
-  if (!res.ok || !res.body) {
-    done();
-    const txt = await res.text().catch(() => "");
-    throw new ProviderError(res.status, txt || "no body");
+  // Some OpenAI-compatible servers return a normal JSON completion even
+  // when asked to stream. Consume that response without a second model call.
+  if (!res.ok || !res.body || /^application\/json\b/i.test(res.headers.get("content-type") || "")) {
+    return readCompletion(res, req, done, fail);
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -451,48 +442,42 @@ async function streamOnce(env, body, req, p) {
     if (choice?.finish_reason) acc.finish = choice.finish_reason;
     if (json?.usage) acc.usage = json.usage;
   };
+  let complete = false;
+  function readLine(line) {
+    if (!line.startsWith("data:")) return;
+    const payload = line.slice(5).trim();
+    if (payload === "[DONE]") { complete = true; return; }
+    if (!payload) return;
+    let chunk;
+    try { chunk = JSON.parse(payload); }
+    catch { throw new Error("Invalid JSON in model stream"); }
+    handleChunk(chunk);
+  }
   try {
-    for (; ; ) {
-      const { done: rdrDone, value } = await reader.read();
-      if (rdrDone) break;
+    while (!complete) {
+      const { done: eof, value } = await reader.read();
+      if (eof) {
+        readLine((buf + decoder.decode()).trim());
+        break;
+      }
       poke();
       buf += decoder.decode(value, { stream: true });
       let nl;
-      while ((nl = buf.indexOf("\n")) !== -1) {
-        const line = buf.slice(0, nl).trim();
+      while (!complete && (nl = buf.indexOf("\n")) !== -1) {
+        readLine(buf.slice(0, nl).trim());
         buf = buf.slice(nl + 1);
-        if (!line.startsWith("data:")) continue;
-        const payload = line.slice(5).trim();
-        if (payload === "[DONE]") continue;
-        try {
-          handleChunk(JSON.parse(payload));
-        } catch (e) {
-          if (e instanceof ProviderError) throw e;
-        }
       }
     }
-    if (buf.trim().startsWith("data:")) {
-      const payload = buf.trim().slice(5).trim();
-      if (payload && payload !== "[DONE]") {
-        try {
-          handleChunk(JSON.parse(payload));
-        } catch (e) {
-          if (e instanceof ProviderError) throw e;
-        }
-      }
-    }
+    if (!acc.finish && !complete) throw new Error("Model stream ended before completion");
+    if (!acc.finish && !acc.content && !toolPieces.size) throw new Error("Empty model stream");
   } catch (e) {
-    const partial = acc.cleanContent;
-    if (e instanceof ProviderError) {
-      done();
-      throw e;
-    }
-    done();
-    if (req.signal?.aborted) throw e;
+    if (e instanceof ProviderError || req.signal?.aborted) throw e;
     const why = e instanceof Error ? e.message : String(e);
-    throw fail("network", `Stream died mid-generation: ${why}`, partial);
+    throw fail("network", `Stream died mid-generation: ${why}`, acc.cleanContent);
+  } finally {
+    done();
+    void reader.cancel().catch(() => {});
   }
-  done();
   acc.reasoning = reasoning.toArray();
   acc.toolCalls = assembleToolCalls(toolPieces);
   const message = {
@@ -505,6 +490,9 @@ async function streamOnce(env, body, req, p) {
 }
 async function once(env, body, req, p) {
   const { res, done, fail } = await guardedFetch(env, req, body, { idle: false }, p);
+  return readCompletion(res, req, done, fail);
+}
+async function readCompletion(res, req, done, fail) {
   let txt;
   try {
     txt = await res.text();
@@ -553,40 +541,41 @@ async function chat(env, req, model) {
     const out = req.stream ? await streamOnce(env, body, req, p) : await once(env, body, req, p);
     return { ...out, model: usedModel || mdl };
   };
-  const pool = prov ? [] : jinxPoolOrder(env);
-  if (pool.length) {
-    let lastErr = null;
-    for (let i = 0; i < Math.min(pool.length, 6); i++) {
-      const cand = pool[i];
+  const primary = async () => {
+    if (prov || !jinxPoolKeys(env).length) return run(prov, mdl);
+    const pool = jinxPoolOrder(env);
+    // buildRuntimeEnv also sets JINX_API_KEY to the first pool key. Do
+    // not accidentally retry it when every configured key is cooling down.
+    let lastErr;
+    for (const cand of pool.slice(0, 6)) {
       cand.lastUsedAt = Date.now();
       try {
-        return await run({ apiKey: cand.key }, mdl);
+        const result = await run({ apiKey: cand.key }, mdl);
+        cand.errorCount = 0;
+        return result;
       } catch (e) {
-        if (req.signal?.aborted || !failoverable(e)) throw e;
-        if (jinxPoolClientError(e)) throw e;
+        if (req.signal?.aborted || !failoverable(e) || jinxPoolClientError(e)) throw e;
         jinxPoolFail(env, cand, e);
         lastErr = e;
-        console.warn(`[jinx] pool key #${cand.idx + 1} failed (${e instanceof Error ? e.message.slice(0, 140) : String(e)}) \u2014 rotating to the next key`);
+        console.warn(`[jinx] pool key #${cand.idx + 1} unavailable (${e.status || e.kind})`);
       }
     }
-    throw lastErr;
-  }
-  const pp = prov ? { baseUrl: prov.baseUrl, apiKey: prov.apiKey } : null;
+    throw lastErr ?? new ProviderError(429, "All provider keys are cooling down");
+  };
   try {
-    return await run(pp, mdl);
+    return await primary();
   } catch (e) {
     const fb = fallbackProvider(env);
-    if (!fb || req.signal?.aborted || !failoverable(e)) throw e;
-    if (pp && fb.baseUrl === pp.baseUrl) throw e;
-    console.warn(
-      `[jinx] primary model provider failed (${e instanceof Error ? e.message.slice(0, 200) : e}) \u2014 failing over to ${fb.model} @ ${fb.baseUrl}`
-    );
+    if (!fb || req.signal?.aborted || !failoverable(e) || jinxPoolClientError(e)) throw e;
+    if (fb.baseUrl === (prov?.baseUrl || env.JINX_BASE_URL || "").replace(/\/+$/, "") && fb.model === mdl &&
+        (fb.apiKey === (prov?.apiKey || env.JINX_API_KEY) || (!prov && jinxPoolKeys(env).some(k => k.key === fb.apiKey)))) throw e;
+    console.warn(`[jinx] primary provider unavailable (${e.status || e.kind}), trying fallback model`);
     const fbBody = buildBody(env, reqWithoutImages(req), fb.model);
     try {
       const fbOut = req.stream ? await streamOnce(env, fbBody, req, fb) : await once(env, fbBody, req, fb);
       return { ...fbOut, model: fb.model };
     } catch (e2) {
-      if (e2.filtered) throw e2;
+      if (e2.filtered || req.signal?.aborted) throw e2;
       if (e instanceof StreamFailure && e2 instanceof StreamFailure) {
         throw e2.partial.length > e.partial.length ? e2 : e;
       }
