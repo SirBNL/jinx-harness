@@ -6,7 +6,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/release-v2.6.0-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v2.6.1-f59e0b?style=flat-square)](CHANGELOG.md)
 [![Node](https://img.shields.io/badge/node-20%2B-10b981?style=flat-square)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
@@ -107,7 +107,7 @@
 
 ## معماری
 
-هسته زیرساخت (`src/core/*`) به‌طور کامل از موتور استدلال و ادراک خودمختار (`src/lib/*`)، پل MCP (`src/mcp/*`) و گاردهای امنیتی (`src/security/*`) جدا شده است. هر پیام ورودی، وب‌هوک یا پالس ضربان قلب پیش از اجرا از اعتبارسنجی تنظیمات، کنترل دسترسی/بودجه و لایه سانسور اسرار عبور می‌کند.
+هسته زیرساخت (`src/core/*`) به‌طور کامل از موتور استدلال و ادراک خودمختار (`src/lib/*`)، پل MCP (`mcp-bridge.cjs`, `mcp-oauth.cjs`) و گاردهای امنیتی (`src/security/*`) جدا شده است. هر پیام ورودی، وب‌هوک یا پالس ضربان قلب پیش از اجرا از اعتبارسنجی تنظیمات، کنترل دسترسی/بودجه و لایه سانسور اسرار عبور می‌کند.
 
 </div>
 
@@ -134,13 +134,13 @@ src/
 │   ├── model-context.js     # 5-tier model context window resolver
 │   ├── compact.js           # 3-stage progressive compactor + extractive fallback
 │   ├── tokens.js            # Hourly per-user SQLite telemetry, sparklines & cost
-│   ├── power-commands.js    # /mode, /export, /undo, /pin, /pins, /doctor
+│   ├── serialize.js         # Per-chat sequencing, guest isolation and interrupts
 │   └── log.js               # Secret-safe structured logger
 ├── skills/
 │   ├── github.js            # Official GitHub skill resolver, companion fetcher & updater
 │   ├── types.js             # YAML frontmatter parser & static skill security auditor
 │   └── library/             # 32 engineered domain playbooks (EN/FA synonym-indexed)
-├── mcp/                     # MCP JSON-RPC client, OAuth 2.0 PKCE + DCR, approval gate
+├── bot/                     # Commands, update dispatcher and scheduled task delivery
 ├── security/
 │   └── jinx-sec.js          # Fail-closed channel ownership ACL & sensitive tool guards
 └── tools/                   # 80+ native tools, IDE coding workspace, QuickJS WASM sandbox
@@ -213,14 +213,22 @@ src/
 
 ## شروع سریع
 
+**ارتقا به کد این شاخه** — پردازش قبلی و کرون را متوقف کن. از کل نصب شامل `portable/.env`، پوشهٔ `portable/data/` و در صورت وجود `portable/mcp.json` پشتیبان بگیر. همهٔ فایل‌های نسخهٔ جدید از جمله `portable/config.cjs` را نصب کن، تنظیمات و داده‌ها را برگردان و فقط یک نمونه را اجرا کن. حتی برای polling باید مقدار نمونه یا خالی `WEBHOOK_SECRET` را عوض کنی. دستور تولید کلید در [فایل نمونه](portable/.env.example) آمده است. تغییر این مقدار، توکن پیش‌فرض کرون را هم عوض می‌کند. دستور تازه را با `/heartbeat` در چت خصوصی مدیر بگیر.
+
+لینک زیر مربوط به آخرین انتشار رسمی است. برای تغییرات منتشرنشده، از بستهٔ ساخته‌شده از همین شاخه یا روش نصب از سورس استفاده کن.
+
 ### هاست اشتراکی (cPanel — بدون SSH)
 
-1. [بستهٔ آمادهٔ هاست اشتراکی](https://github.com/SirBNL/jinx-harness/releases/tag/v2.6.0) را در پوشهٔ برنامه روی cPanel استخراج کن.
+1. [بستهٔ آمادهٔ هاست اشتراکی](https://github.com/SirBNL/jinx-harness/releases/latest) را در پوشهٔ برنامه روی cPanel استخراج کن.
 2. در بخش **Setup Node.js App** فایل شروع را روی `app.js` بگذار. نسخهٔ ۲۴ Node.js پشتیبانی داخلی از SQLite دارد. بستهٔ هاست اشتراکی sql.js را برای Node.js 20 هم همراه دارد.
-3. آدرس دامنه را در مرورگر باز کن تا ویزارد نصب توکن بات تلگرام، کلید API و وب‌هوک را تنظیم کند.
+3. سایت را با HTTPS باز کن. در این شاخه برای نصب تازه، محتوای `portable/data/setup-key.txt` را از فایل‌منیجر هاست در فرم نصب وارد کن. این کلید با راه‌اندازی مجدد فرم عوض می‌شود. بعد مشخصات تلگرام و مدل را وارد کن. نصب‌هایی که از قبل تنظیم شده‌اند از این مرحله عبور می‌کنند.
 4. *(برای خودکاری واقعی ۲۴/۷)* دستور `/heartbeat` را در چت خصوصی مدیر با ربات بفرست و دستور یک‌خطی `curl` آماده‌شده را در **cPanel → Cron Jobs** (هر ۱ یا ۲ دقیقه) قرار بده تا حتی پس از خوابیدن Passenger، موتور ۲۴/۷ بدون وقفه اجرا شود.
 
 ### سرور شخصی (VPS / Local)
+
+نسخهٔ ۲۴ Node.js پشتیبانی داخلی از SQLite دارد. در نسخهٔ ۲۰، بعد از کلون کردن برای نصب sql.js دستور `npm ci --omit=dev` را اجرا کن. متغیرهای محیطی سرور اولویت دارند. می‌توانی به‌جای `JINX_API_KEY` چند کلید جداشده با ویرگول انگلیسی در `JINX_API_KEYS` بنویسی. دستور `node app.js --check` اتصال به سرویس‌های تنظیم‌شده را بررسی می‌کند.
+
+برای محرمانه ماندن کلید، دیده‌بان وب‌هوک را در چت خصوصی بساز. سهمیه‌های تعاملی و پس‌زمینه پیش از شروع هر اجرا جداگانه بررسی می‌شوند. مصرف اجرای در حال انجام می‌تواند از سقف عبور کند.
 
 <div dir="ltr">
 
@@ -256,8 +264,8 @@ node app.js
 npm ci
 npm run build
 
-# اجرای مجموعه تست‌های واحد، امنیتی، ۲۴/۷ و سرتاسری
-node test/run-all.cjs
+# اجرای کل تست‌ها روی Node.js 22.13+ یا 24 همراه با بررسی باندل و سرویس‌های شبیه‌سازی‌شده
+npm test
 ```
 
 </div>

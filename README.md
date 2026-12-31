@@ -6,7 +6,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/release-v2.6.0-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v2.6.1-f59e0b?style=flat-square)](CHANGELOG.md)
 [![Node](https://img.shields.io/badge/node-20%2B-10b981?style=flat-square)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
@@ -54,7 +54,7 @@ Jinx Harness accepts Persian and English schedules directly in Telegram. Send on
 
 Use `s`, `m`, `h`, or `d` for relative times of at least five seconds. The bot uses `TIMEZONE` (default `Asia/Tehran`). A missing daylight-saving minute is skipped. A repeated minute fires on the first occurrence only. If your host sleeps, delivery waits for the next wake-up.
 
-Open `/tasks` to see upcoming reminders and AI jobs in the bot’s local time. The creator or bot admin can postpone a pending occurrence by 10 minutes or one hour, or confirm cancellation of the whole series. An operation already sent to Telegram or another service may still complete. Use `/digest now` for queued updates belonging to you in the current chat.
+Open `/tasks` to see upcoming reminders and AI jobs in the bot’s local time. The creator or bot admin can postpone a pending occurrence by 10 minutes or one hour, or confirm cancellation of the whole series. An operation already sent to Telegram or another service may still complete. Use `/digest now` for queued updates belonging to you in the current chat. Create inbound webhook watchers in private chat so their secrets stay private. Interactive and background token limits are checked separately before new runs. A run already in progress can exceed its limit.
 
 **Upgrading from v2.5.1** requires the new portable bundle. Stop the old process and cron, then back up the installation including `portable/.env` and `portable/data/`. Startup applies migration `0008` automatically. Restore the matching backup if you roll back.
 
@@ -105,7 +105,7 @@ Most self-hosted Telegram bots stay idle until messaged — or waste thousands o
 
 ## Architecture
 
-The runtime separates core infrastructure (`src/core/*`) from agent reasoning and autonomous perception (`src/lib/*`), protocol bridges (`src/mcp/*`), and authorization guards (`src/security/*`). Every incoming update, webhook, or heartbeat tick passes through boot-validated configuration, unified access and budget checks, and secret-redacting error boundaries.
+The runtime separates core infrastructure (`src/core/*`) from agent reasoning and autonomous perception (`src/lib/*`), protocol bridges (`mcp-bridge.cjs`, `mcp-oauth.cjs`), and authorization guards (`src/security/*`). Every incoming update, webhook, or heartbeat tick passes through boot-validated configuration, unified access and budget checks, and secret-redacting error boundaries.
 
 <div align="center">
   <img src="assets/architecture-flow.svg" alt="Jinx Harness system architecture and request pipeline" width="100%" />
@@ -126,13 +126,13 @@ src/
 │   ├── model-context.js     # 5-tier model context window resolver
 │   ├── compact.js           # 3-stage progressive compactor + extractive fallback
 │   ├── tokens.js            # Hourly per-user SQLite telemetry, sparklines & cost
-│   ├── power-commands.js    # /mode, /export, /undo, /pin, /pins, /doctor
+│   ├── serialize.js         # Per-chat sequencing, guest isolation and interrupts
 │   └── log.js               # Secret-safe structured logger
 ├── skills/
 │   ├── github.js            # Official GitHub skill resolver, companion fetcher & updater
 │   ├── types.js             # YAML frontmatter parser & static skill security auditor
 │   └── library/             # 32 engineered domain playbooks (EN/FA synonym-indexed)
-├── mcp/                     # MCP JSON-RPC client, OAuth 2.0 PKCE + DCR, approval gate
+├── bot/                     # Commands, update dispatcher and scheduled task delivery
 ├── security/
 │   └── jinx-sec.js          # Fail-closed channel ownership ACL & sensitive tool guards
 └── tools/                   # 80+ native tools, IDE coding workspace, QuickJS WASM sandbox
@@ -195,14 +195,20 @@ As a session approaches the active model's context limit, Jinx Harness transitio
 
 ## Quick Start
 
+**Upgrading to this revision** — Stop the process and cron, then back up the whole installation, including `portable/.env`, `portable/data/` and `portable/mcp.json` if present. Install the full tree, including `portable/config.cjs`. Restore your configuration and data before starting one instance. Replace missing or example `WEBHOOK_SECRET` values even in polling mode. See [the example](portable/.env.example) for a generation command. A changed secret also changes the default heartbeat token. Refresh your cron command with `/heartbeat` in a private admin chat.
+
+The release link below points to the latest published build. For unreleased changes use a ZIP built from this revision or the source instructions.
+
 ### Shared Hosting (cPanel — No SSH)
 
-1. Download the [shared-hosting ZIP](https://github.com/SirBNL/jinx-harness/releases/tag/v2.6.0) and extract it in your cPanel app directory.
+1. Download the [shared-hosting ZIP](https://github.com/SirBNL/jinx-harness/releases/latest) and extract it in your cPanel app directory.
 2. Create a **Node.js App** with `app.js` as the startup file. Node.js 24 includes SQLite. The shared-hosting ZIP includes sql.js for Node.js 20.
-3. Open your domain in a browser to complete the setup wizard (Telegram Bot Token, LLM API key, and webhook).
+3. Open the app over HTTPS. In this revision, copy the one-time key from `portable/data/setup-key.txt` in File Manager into the setup wizard. It changes when setup restarts. Complete the Telegram and model fields. A fully configured installation skips the wizard.
 4. *(For true 24/7 autonomy)* Send `/heartbeat` in a private admin chat and paste the generated 1-line `curl` command into **cPanel → Cron Jobs** (every 1 or 2 minutes) so Passenger wakes and ticks reliably even after idle sleep.
 
 ### VPS / Local
+
+Node.js 24 includes SQLite. On Node.js 20, run `npm ci --omit=dev` after cloning to install sql.js. Environment variables override the file. You can supply comma-separated `JINX_API_KEYS` in place of `JINX_API_KEY`. Run `node app.js --check` to check your configured services before starting.
 
 ```bash
 git clone https://github.com/SirBNL/jinx-harness.git
@@ -232,8 +238,8 @@ node app.js
 npm ci
 npm run build
 
-# Run unit, security, autonomy, and end-to-end test suites
-node test/run-all.cjs
+# Full suite on Node.js 22.13+ or 24, including bundle verification and local API mocks
+npm test
 ```
 
 </details>
