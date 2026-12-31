@@ -36,9 +36,9 @@ function normPath(p) {
   const parts = [];
   for (const seg of s.split("/")) {
     if (!seg || seg === ".") continue;
-    if (seg === "..") return "";
+    if (seg === ".." || seg === "__proto__") return "";
     if (seg.length > 120) return "";
-    parts.push(seg.replace(/[^\w.\-+() ]/g, "_"));
+    parts.push(seg.replace(/[^\p{L}\p{M}\p{N}_.@+()\-\[\] $]/gu, "_"));
   }
   return parts.join("/");
 }
@@ -48,6 +48,11 @@ async function projectRow(env, id) {
 }
 
 async function activeProject(ctx) {
+  if (ctx.studio) {
+    if (ctx.studio.kind !== "coder" || ctx.user?.id !== ctx.studio.owner_id || ctx.chat.id !== ctx.user.id) return null;
+    return ctx.env.DB.prepare("SELECT id,name FROM ws_projects WHERE chat_id=? AND id=?")
+      .bind(ctx.chat.id, ctx.studio.project_id).first();
+  }
   const fromState = Number(ctx.state?.projectId);
   if (Number.isFinite(fromState) && fromState > 0) {
     const row2 = await projectRow(ctx.env, fromState);
@@ -885,7 +890,8 @@ var workspaceTools = [
       if (current.length + cleaned.filter((c) => !current.some((x) => x.path === c.path)).length > MAX_FILES_PER_PROJECT) {
         return { error: `Project file cap (${MAX_FILES_PER_PROJECT}) would be exceeded — delete_files first or open a focused project.` };
       }
-      const incoming = new Map(cleaned.map((c) => [c.path, c.content.length]));
+      const incoming = new Map(cleaned.map((c) => [c.path, Buffer.byteLength(c.content)]));
+      if (incoming.size !== cleaned.length) return { error: "Duplicate project paths. Write each file once per call." };
       const keptBytes = current.reduce((a, x) => a + (incoming.has(x.path) ? 0 : x.size), 0);
       const incomingBytes = [...incoming.values()].reduce((a, b) => a + b, 0);
       if (keptBytes + incomingBytes > MAX_PROJECT_BYTES) {
@@ -896,7 +902,7 @@ var workspaceTools = [
         (f) => ctx.env.DB.prepare(
           `INSERT INTO ws_files (project_id, path, content, size, updated_at) VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(project_id, path) DO UPDATE SET content = excluded.content, size = excluded.size, updated_at = excluded.updated_at`
-        ).bind(proj.id, f.path, f.content, f.content.length, now2)
+        ).bind(proj.id, f.path, f.content, incoming.get(f.path), now2)
       );
       await ctx.env.DB.batch(stmts);
       await touchProject(ctx.env, proj.id);
@@ -1028,7 +1034,7 @@ var workspaceTools = [
       const proj = await activeProject(ctx);
       if (!proj) return { error: "No project yet." };
       const rows2 = await allProjectFiles(ctx.env, proj.id);
-      const map = {};
+      const map = Object.create(null);
       for (const r of rows2) map[r.path] = r.content;
       const modules = extractProjectSymbols(map, args.filter || "");
       return {
@@ -1062,7 +1068,7 @@ var workspaceTools = [
       if (!proj) return { error: "No project yet." };
       const rows2 = await allProjectFiles(ctx.env, proj.id);
       if (!rows2.length) return { project: proj.name, error: "Project is empty." };
-      const map = {};
+      const map = Object.create(null);
       for (const r of rows2) map[r.path] = r.content;
       const target = Array.isArray(args.paths) ? args.paths.map(normPath).filter(Boolean) : null;
       const analysis = analyzeProjectStatic(map, target);
@@ -1155,7 +1161,7 @@ var workspaceTools = [
       if (!proj) return { error: "No project yet." };
       await ensureWorkspaceV25Schema(ctx.env);
       const rows2 = await allProjectFiles(ctx.env, proj.id);
-      const map = {};
+      const map = Object.create(null);
       let totalSize = 0;
       for (const r of rows2) {
         map[r.path] = r.content;
@@ -1209,7 +1215,7 @@ var workspaceTools = [
       let baseMap = {};
       try { baseMap = JSON.parse(snap.files_json || "{}"); } catch {}
       const currRows = await allProjectFiles(ctx.env, proj.id);
-      const currMap = {};
+      const currMap = Object.create(null);
       for (const r of currRows) currMap[r.path] = r.content;
       const diffRes = computeUnifiedDiff(baseMap, currMap);
       return {
@@ -1254,7 +1260,7 @@ var workspaceTools = [
         ctx.env.DB.prepare("DELETE FROM ws_files WHERE project_id = ?").bind(proj.id),
         ...entries.map(([p, content]) =>
           ctx.env.DB.prepare("INSERT INTO ws_files (project_id, path, content, size, updated_at) VALUES (?, ?, ?, ?, ?)")
-            .bind(proj.id, p, String(content), String(content).length, ts)
+            .bind(proj.id, p, String(content), Buffer.byteLength(String(content)), ts)
         )
       ];
       await ctx.env.DB.batch(stmts);
@@ -1360,7 +1366,7 @@ var workspaceTools = [
       const entry = normPath(args.entry);
       if (!entry) return { error: 'Pass the entry path, e.g. run_project({entry:"src/index.js"}).' };
       const rows2 = await allProjectFiles(ctx.env, proj.id);
-      const files = {};
+      const files = Object.create(null);
       let total = 0;
       for (const row of rows2) {
         files[row.path] = row.content;
@@ -1404,8 +1410,10 @@ var workspaceTools = [
       if (!proj) return { error: "No project yet." };
       const pattern = args.pattern ? String(args.pattern).toLowerCase() : "";
       const rows2 = await allProjectFiles(ctx.env, proj.id);
-      const files = {};
+      const files = Object.create(null);
       for (const row of rows2) files[row.path] = row.content;
+      if (rows2.reduce((sum,row) => sum + row.content.length,0) > MAX_RUN_SOURCES)
+        return { error: "Project exceeds the QuickJS source limit. Split it before running tests." };
       const testFiles = Object.keys(files).filter((p) => p.endsWith(".test.js") && (!pattern || p.toLowerCase().includes(pattern))).slice(0, 25);
       if (!testFiles.length) {
         return {
@@ -1545,7 +1553,8 @@ try {
     handler: async (ctx, args) => {
       const proj = await activeProject(ctx);
       if (!proj) return { error: "No active project — create one with project_create first." };
-      const edits = Array.isArray(args.edits) ? args.edits.slice(0, 10) : [];
+      const edits = Array.isArray(args.edits) ? args.edits : [];
+      if (edits.length > 10) return { error: "Split the request into batches of up to 10 edits." };
       if (!edits.length) return { error: 'Pass edits: [{path, old_string, new_string}]' };
       const byPath = new Map();
       for (const e of edits) {
@@ -1571,15 +1580,20 @@ try {
       }
       const failed = results.filter((r) => r.error);
       if (!failed.length) {
+        const updated = [...byPath.values()];
+        if (updated.some(text => text.length > MAX_FILE_CHARS)) return { error: "Edited file exceeds the file limit." };
+        const total = (await allProjectFiles(ctx.env,proj.id)).reduce((n,r) =>
+          n + (byPath.has(r.path) ? Buffer.byteLength(byPath.get(r.path)) : r.size),0);
+        if (total > MAX_PROJECT_BYTES) return { error: "Edits exceed the project size limit." };
         const now2 = Date.now() / 1e3 | 0;
         await ctx.env.DB.batch([...byPath.entries()].map(([p, c]) => ctx.env.DB.prepare(
           "INSERT INTO ws_files (project_id, path, content, size, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id, path) DO UPDATE SET content = excluded.content, size = excluded.size, updated_at = excluded.updated_at"
-        ).bind(proj.id, p, c, c.length, now2)));
+        ).bind(proj.id, p, c, Buffer.byteLength(c), now2)));
         await touchProject(ctx.env, proj.id);
       }
       return {
         project: proj.name,
-        applied: results.length - failed.length,
+        applied: failed.length ? 0 : results.length,
         failed: failed.length,
         results,
         note: failed.length
@@ -1598,5 +1612,6 @@ export {
   ensureWorkspaceV25Schema,
   extractProjectSymbols,
   formatWithLineNumbers,
-  workspaceTools
+  workspaceTools,
+  normPath, MAX_FILES_PER_PROJECT, MAX_PROJECT_BYTES, MAX_FILE_CHARS
 };

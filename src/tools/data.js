@@ -61,7 +61,7 @@ var dataTools = [
     handler: async (ctx, args) => {
       const name = String(args.dataset || "").trim().replace(/[^\w]/g, "_").slice(0, 60);
       if (!name) return { error: "dataset required" };
-      const dataset = scopedKey(ctx.chat.id, name);
+      const dataset = scopedKey(ctx.studio?.scope ?? ctx.chat.id, name);
       let rows2 = args.rows;
       if (rows2 && !Array.isArray(rows2)) rows2 = [rows2];
       if (!Array.isArray(rows2) || !rows2.length) return { error: "rows must be a non-empty array" };
@@ -111,7 +111,7 @@ var dataTools = [
     handler: async (ctx, args) => {
       const name = String(args.dataset || "").trim().replace(/[^\w]/g, "_");
       if (!name) return { error: "dataset required" };
-      const dataset = scopedKey(ctx.chat.id, name);
+      const dataset = scopedKey(ctx.studio?.scope ?? ctx.chat.id, name);
       const raw = await ctx.env.DB.prepare(
         "SELECT payload FROM data_rows WHERE dataset = ? ORDER BY ts DESC LIMIT 600"
       ).bind(dataset).all();

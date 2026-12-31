@@ -560,6 +560,8 @@ async function check(name, fn) {
 
       // 2. Seed a webhook watcher directly into the live SQLite DB and test POST /hooks/:id
       const liveDb = new DatabaseSync(dbFile);
+      // The bot may still be consuming the accepted webhook on its own connection.
+      liveDb.exec('PRAGMA busy_timeout = 5000');
       const postUpdate = body => fetch(base + '/webhook', {
         method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret }, body
       });

@@ -77,7 +77,7 @@ for (const name of [
   'unit-v24-autonomous', 'unit-v25-skills-coding', 'unit-agent-guard', 'unit-knowledge'
 ]) run(name, ['test/' + name + '.cjs']);
 run('shared hosting', ['test/unit-shared.mjs']);
-for (const name of ['runtime', 'unit-scheduler', 'telegram-delivery']) {
+for (const name of ['runtime', 'unit-scheduler', 'telegram-delivery', 'studio']) {
   run(name, ['--test', 'test/' + name + '.mjs']);
 }
 run('e2e', ['test/e2e.cjs']);

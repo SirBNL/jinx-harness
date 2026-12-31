@@ -1,3 +1,5 @@
+import { currentThread, isPrivate } from "../lib/studio.js";
+import { studioCommand } from "./studio.js";
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/bot/commands.js
 
 import { handleRemind, handleTaskCallback, showTasks } from "./tasks.js";
@@ -68,6 +70,9 @@ async function handleCommand(env, msg, text, admin) {
   const [raw, ...rest] = text.slice(1).split(/\s+/);
   const cmd = (raw || "").split("@")[0].toLowerCase();
   const args = rest.join(" ");
+  if (await studioCommand(env,msg,cmd,args,fa)) return;
+  const thread = isPrivate(msg.chat,from) ? await currentThread(env,from.id) : null;
+  const scope = thread?.scope ?? msg.chat.id;
   switch (cmd) {
     case "start": {
       const lib = await premiumMap(env);
@@ -97,18 +102,19 @@ I'm **${process.env.JINX_BRAND_NAME || "Jinx Harness"}** \u2014 a full-time 24/7
 - \u{1FA84} answer wherever you mention me (guest mode)
 
 Just write anything \u2014 or start from /menu.`;
-      const md = premiumize(body, "rich", lib, 3);
+      const intro = fa ? "**✦ /work** برای تحقیق، اسناد و کارها · **⌘ /coder** برای پروژه، ویرایش و تست\n/chats · /spaces · /effort" :
+        "**✦ /work** for research, documents and tasks · **⌘ /coder** for projects, editing and tests\n/chats · /spaces · /effort";
+      const md = premiumize(intro + "\n\n" + body, "rich", lib, 3);
       const keyboard = msg.chat.type === "private" ? { reply_markup: await mainKeyboard(env, fa) } : {};
       await sendRichMessage(env, msg.chat.id, { markdown: md, is_rtl: fa }, {
         ...keyboard,
         message_effect_id: cfg.effects.welcome || void 0
       }).catch(async () => {
-        await sendMessage(env, msg.chat.id, premiumize(body, "html", lib, 3), { parse_mode: "HTML", ...keyboard });
+        await sendMessage(env, msg.chat.id, premiumize(intro + "\n\n" + body, "html", lib, 3), { parse_mode: "HTML", ...keyboard });
       });
       if (args) {
         void logEvent(env, { type: "start_payload", actor: from.id, detail: { payload: args.slice(0, 100) } });
       }
-      await JinxSec.onboarding(env, from.id, msg.chat.id, "", true).catch(() => {});
       return;
     }
     case "menu":
@@ -361,7 +367,7 @@ Just write anything \u2014 or start from /menu.`;
     }
     case "compact": {
       const modelSpec = await detectModelContext(env, cfg, { provider: activeProviderOf(cfg) }).catch(() => ({ contextTokens: 32768, source: "fallback" }));
-      const res = await compactStoredChatHistory(env, msg.chat.id, modelSpec, {
+      const res = await compactStoredChatHistory(env, scope, modelSpec, {
         lang,
         summarizer: async (promptMsgs) => {
           const out = await chat(env, { messages: promptMsgs, stream: false, temperature: 0.15, max_tokens: 900 });
@@ -428,7 +434,7 @@ Just write anything \u2014 or start from /menu.`;
         });
         return;
       }
-      const res = await exportChatHistory(env, msg.chat.id, {
+      const res = await exportChatHistory(env, scope, {
         format: fmtArg,
         chatTitle: msg.chat.title || from.first_name || ""
       });
@@ -439,13 +445,13 @@ Just write anything \u2014 or start from /menu.`;
       const caption = fa
         ? `📤 خروجی ${res.count} پیام (${res.format.toUpperCase()})`
         : `📤 Exported ${res.count} messages (${res.format.toUpperCase()})`;
-      await sendDocument(env, msg.chat.id, res.filename, new TextEncoder().encode(res.content), res.mime, caption);
+      await sendDocument(env, msg.chat.id, { name: res.filename, data: new TextEncoder().encode(res.content), mime: res.mime }, caption);
       void logEvent(env, { type: "chat_exported", actor: from.id, detail: { chat: msg.chat.id, format: res.format, count: res.count } });
       return;
     }
     case "undo":
     case "back": {
-      const res = await undoLastTurn(env, msg.chat.id);
+      const res = await undoLastTurn(env, scope);
       if (!res.ok) {
         await say(env, msg.chat.id, fa ? "📭 پیامی در تاریخچه برای برگشت وجود ندارد." : "📭 Nothing to undo in this chat.");
         return;
@@ -469,7 +475,7 @@ Just write anything \u2014 or start from /menu.`;
           : "📌 Reply to any message with <code>/pin</code>, or write:\n<code>/pin Always answer with TypeScript examples</code>");
         return;
       }
-      const res = await addPinnedNote(env, msg.chat.id, from.id, noteText);
+      const res = await addPinnedNote(env, scope, from.id, noteText);
       if (!res.ok) {
         await say(env, msg.chat.id, fa ? "⚠️ ذخیرهٔ نکته ناموفق بود." : "⚠️ Could not save pinned note.");
         return;
@@ -483,7 +489,7 @@ Just write anything \u2014 or start from /menu.`;
       return;
     }
     case "pins": {
-      const pins = await listPinnedNotes(env, msg.chat.id, 12);
+      const pins = await listPinnedNotes(env, scope, 12);
       if (!pins.length) {
         await say(env, msg.chat.id, fa
           ? "📌 هنوز نکته‌ای سنجاق نکرده‌ای. با <code>/pin متن نکته</code> یا ریپلای روی پیام مهم اضافه‌اش کن."
@@ -516,8 +522,8 @@ Just write anything \u2014 or start from /menu.`;
       return;
     }
     case "status": {
-      const r1 = await env.DB.prepare("SELECT COUNT(*) c FROM messages WHERE chat_id = ?").bind(msg.chat.id).first();
-      const r2 = await env.DB.prepare("SELECT COUNT(*) c FROM memories WHERE chat_id = ?").bind(msg.chat.id).first();
+      const r1 = await env.DB.prepare("SELECT COUNT(*) c FROM messages WHERE chat_id = ?").bind(scope).first();
+      const r2 = await env.DB.prepare("SELECT COUNT(*) c FROM memories WHERE chat_id = ?").bind(scope).first();
       const r3 = await env.DB.prepare("SELECT COUNT(*) c FROM tasks WHERE chat_id = ? AND status IN ('pending','running')").bind(msg.chat.id).first();
       const tok24 = await queryUserTokenStats(env, { userId: from.id, chatId: msg.chat.id, range: "24h" }).catch(() => null);
       const modelSpec = await detectModelContext(env, cfg, { provider: activeProviderOf(cfg), skipFetch: true }).catch(() => ({ contextTokens: 32768 }));
@@ -561,12 +567,12 @@ Just write anything \u2014 or start from /menu.`;
     case "memory": {
       const r = await env.DB.prepare(
         "SELECT kind, content FROM memories WHERE chat_id = ? ORDER BY ts DESC LIMIT 6"
-      ).bind(msg.chat.id).all();
+      ).bind(scope).all();
       const mems = r.results || [];
       const kb = {
         inline_keyboard: [
           [
-            await pbtn(env, fa ? "\u0641\u0631\u0627\u0645\u0648\u0634\u06CC \u0647\u0645\u0647" : "Forget all", "x.memwipe", "u:memclear:yes", "danger", "\u{1F5D1}"),
+            await pbtn(env, fa ? "\u0641\u0631\u0627\u0645\u0648\u0634\u06CC \u0647\u0645\u0647" : "Forget all", "x.memwipe", "u:memclear:yes" + (thread ? ":" + thread.id : ""), "danger", "\u{1F5D1}"),
             { text: fa ? "\u0628\u0633\u062A\u0646" : "Close", callback_data: "u:memclear:no" }
           ]
         ]
@@ -581,7 +587,7 @@ Just write anything \u2014 or start from /menu.`;
       const subParts = args.trim().split(/\s+/).filter(Boolean);
       const sub = (subParts[0] || "").toLowerCase();
       if ((sub === "del" || sub === "delete" || sub === "rm") && subParts[1]) {
-        const res = await deleteDocument(env, { chatId: msg.chat.id, userId: from.id, docId: subParts[1], filename: subParts.slice(1).join(" ") });
+        const res = await deleteDocument(env, { chatId: scope, userId: from.id, docId: subParts[1], filename: subParts.slice(1).join(" ") });
         await sendMessage(
           env,
           msg.chat.id,
@@ -598,7 +604,7 @@ Just write anything \u2014 or start from /menu.`;
           await sendMessage(env, msg.chat.id, fa ? "🔍 مثال: <code>/kb search شرط فسخ قرارداد</code>" : "🔍 Usage: <code>/kb search cancellation clause</code>", { parse_mode: "HTML" });
           return;
         }
-        const res = await searchKnowledge(env, { chatId: msg.chat.id, userId: from.id, query: q, limit: 5, expandNeighbors: false });
+        const res = await searchKnowledge(env, { chatId: scope, userId: from.id, query: q, limit: 5, expandNeighbors: false });
         if (!res.hits || !res.hits.length) {
           await sendMessage(env, msg.chat.id, fa ? `🔍 هیچ بخشی برای «${escHtml(q)}» در آرشیو اسناد پیدا نشد.` : `🔍 No matching passages found for "${escHtml(q)}".`, { parse_mode: "HTML" });
           return;
@@ -612,7 +618,7 @@ Just write anything \u2014 or start from /menu.`;
         await sendMessage(env, msg.chat.id, header + lines.join("\n\n"), { parse_mode: "HTML", link_preview_options: { is_disabled: true } });
         return;
       }
-      const docs = await listDocuments(env, { chatId: msg.chat.id, userId: from.id, limit: 20 });
+      const docs = await listDocuments(env, { chatId: scope, userId: from.id, limit: 20 });
       if (!docs.length) {
         await sendMessage(
           env,
@@ -750,6 +756,7 @@ async function handleUiLabel(env, msg, text, admin) {
   const t = text.trim();
   const label = t.replace(/^[^\p{L}\p{N}]+/u, "").trim();
   const map = {
+    "Work": "/work", "Coder": "/coder", "Chats": "/chats", "گفتگوها": "/chats",
     "\u062A\u0633\u06A9\u200C\u0647\u0627": "/tasks",
     "Tasks": "/tasks",
     "\u062D\u0627\u0641\u0638\u0647": "/memory",
@@ -761,7 +768,7 @@ async function handleUiLabel(env, msg, text, admin) {
     "\u0631\u0627\u0647\u0646\u0645\u0627": "/help",
     "Help": "/help"
   };
-  const target = map[label];
+  const target = Object.hasOwn(map,label) ? map[label] : null;
   if (!target) return false;
   await handleCommand(env, msg, target, admin);
   return true;
@@ -774,6 +781,7 @@ async function mainKeyboard(env, fa) {
   };
   return {
     keyboard: [
+      [{ text: "✦ Work" }, { text: "⌘ Coder" }, { text: fa ? "💬 گفتگوها" : "💬 Chats" }],
       [await btn(fa ? "\u062A\u0633\u06A9\u200C\u0647\u0627" : "Tasks", "keyboard.tasks"), await btn(fa ? "\u062D\u0627\u0641\u0638\u0647" : "Memory", "keyboard.memory")],
       [await btn(fa ? "\u0627\u0633\u06A9\u06CC\u0644\u200C\u0647\u0627" : "Skills", "keyboard.skills"), await btn(fa ? "\u062F\u0631\u0628\u0627\u0631\u0647" : "About", "keyboard.about", "primary")],
       [await btn(fa ? "\u0631\u0627\u0647\u0646\u0645\u0627" : "Help", "keyboard.help")]
@@ -784,9 +792,10 @@ async function mainKeyboard(env, fa) {
   };
 }
 async function openUserMenu(env, chatId, from, fa) {
+  const scope = chatId === from.id ? (await currentThread(env, from.id)).scope : chatId;
   const cfg = await getConfig(env);
   const lib = await premiumMap(env);
-  const memCount = await env.DB.prepare("SELECT COUNT(*) c FROM memories WHERE chat_id = ?").bind(chatId).first();
+  const memCount = await env.DB.prepare("SELECT COUNT(*) c FROM memories WHERE chat_id = ?").bind(scope).first();
   const taskCount = await env.DB.prepare("SELECT COUNT(*) c FROM tasks WHERE chat_id = ? AND status IN ('pending','running')").bind(chatId).first();
   const body = fa ? `\u{1F39B} <b>\u0645\u0646\u0648\u06CC ${process.env.JINX_BRAND_NAME || "Jinx Harness"}</b>
 
@@ -799,8 +808,13 @@ async function openUserMenu(env, chatId, from, fa) {
 \u2022 Rich replies: <code>${cfg.agent.reply_mode}</code> \u2022 Streaming: <code>${cfg.agent.stream ? "on" : "off"}</code>`;
   const kb = {
     inline_keyboard: [
+      ...(chatId === from.id ? [
+        [{ text: "✦ Work", callback_data: "st:0:work" }, { text: "⌘ Coder", callback_data: "st:0:coder" }],
+        [{ text: fa ? "گفتگوها":"Chats", callback_data:"st:0:chats" }, { text:fa ? "محیط‌ها":"Spaces", callback_data:"st:0:spaces" },
+          { text:fa ? "⚡ تلاش":"⚡ Effort", callback_data:"st:0:effort" }]
+      ] : []),
       [
-        await pbtn(env, fa ? "\u06AF\u0641\u062A\u06AF\u0648\u06CC \u062C\u062F\u06CC\u062F" : "New chat", "menu.newchat", "u:clear:ask"),
+        await pbtn(env, fa ? "\u06AF\u0641\u062A\u06AF\u0648\u06CC \u062C\u062F\u06CC\u062F" : "New chat", "menu.newchat", chatId === from.id ? "st:0:new" : "u:clear:ask"),
         await pbtn(env, fa ? "\u062A\u0633\u06A9\u200C\u0647\u0627\u06CC \u0645\u0646" : "My tasks", "menu.tasks", "u:tasks")
       ],
       [
@@ -826,8 +840,11 @@ async function handleUserCallback(env, cb) {
   if (!chatId) return;
   const fa = (from.language_code || "fa").startsWith("fa");
   const cfg = await getConfig(env);
-  if (data === "u:memclear:yes") {
-    await env.DB.prepare("DELETE FROM memories WHERE chat_id = ?").bind(chatId).run();
+  const thread = isPrivate(cb.message?.chat,from) ? await currentThread(env,from.id) : null;
+  const scope = thread?.scope ?? chatId;
+  if (thread && data.startsWith("u:clear:")) return studioCommand(env,{chat:cb.message.chat,from},"clear","",fa);
+  if (data === "u:memclear:yes" + (thread ? ":" + thread.id : "")) {
+    await env.DB.prepare("DELETE FROM memories WHERE chat_id = ?").bind(scope).run();
     await answerCallback(env, cb.id, fa ? "\u{1F9E0} \u062D\u0627\u0641\u0638\u0647 \u067E\u0627\u06A9 \u0634\u062F." : "\u{1F9E0} Memory wiped.");
     return;
   }
@@ -850,7 +867,7 @@ async function handleUserCallback(env, cb) {
     return;
   }
   if (data === "u:clear:yes") {
-    await env.DB.prepare("DELETE FROM messages WHERE chat_id = ?").bind(chatId).run();
+    await env.DB.prepare("DELETE FROM messages WHERE chat_id = ?").bind(scope).run();
     void logEvent(env, { type: "history_cleared", actor: from.id, detail: { chat: chatId } });
     await answerCallback(env, cb.id, fa ? "\u2705 \u062A\u0627\u0631\u06CC\u062E\u0686\u0647 \u067E\u0627\u06A9 \u0634\u062F." : "\u2705 History wiped.");
     try {
@@ -870,7 +887,7 @@ async function handleUserCallback(env, cb) {
     return handleTaskCallback(env, cb, cfg);
   }
   if (data === "u:memory") {
-    const r = await env.DB.prepare("SELECT kind, content FROM memories WHERE chat_id = ? ORDER BY ts DESC LIMIT 8").bind(chatId).all();
+    const r = await env.DB.prepare("SELECT kind, content FROM memories WHERE chat_id = ? ORDER BY ts DESC LIMIT 8").bind(scope).all();
     const mems = r.results || [];
     const body = mems.length ? (fa ? "\u{1F9E0} <b>\u062D\u0627\u0641\u0638\u0647\u0654 \u0645\u0646 \u062F\u0631\u0628\u0627\u0631\u0647\u0654 \u062A\u0648:</b>\n\n" : "\u{1F9E0} <b>What I remember:</b>\n\n") + mems.map((m) => `\u2022 <i>[${m.kind}]</i> ${m.content.slice(0, 140)}`).join("\n") : fa ? "\u{1F9E0} \u0686\u06CC\u0632\u06CC \u0630\u062E\u06CC\u0631\u0647 \u0646\u06A9\u0631\u062F\u0647\u200C\u0627\u0645." : "\u{1F9E0} Nothing stored yet.";
     try {
@@ -917,7 +934,7 @@ async function handleUserCallback(env, cb) {
   }
   if (data === "u:compact:run") {
     const modelSpec = await detectModelContext(env, cfg, { provider: activeProviderOf(cfg), skipFetch: true }).catch(() => ({ contextTokens: 32768, source: "fallback" }));
-    const res = await compactStoredChatHistory(env, chatId, modelSpec, {
+    const res = await compactStoredChatHistory(env, scope, modelSpec, {
       lang: fa ? "fa" : "en",
       summarizer: async (promptMsgs) => {
         const out = await chat(env, { messages: promptMsgs, stream: false, temperature: 0.15, max_tokens: 900 });
@@ -990,9 +1007,9 @@ async function handleUserCallback(env, cb) {
   if (data.startsWith("u:unpin:")) {
     const pinId = Number(data.slice(8));
     if (pinId > 0) {
-      const removed = await removePinnedNote(env, chatId, pinId);
+      const removed = await removePinnedNote(env, scope, pinId);
       await answerCallback(env, cb.id, removed ? (fa ? "🗑 نکته حذف شد" : "🗑 Unpinned") : (fa ? "یافت نشد" : "Not found"));
-      const pins = await listPinnedNotes(env, chatId, 12);
+      const pins = await listPinnedNotes(env, scope, 12);
       const body = pins.length
         ? (fa ? "📌 <b>نکته‌های سنجاق‌شده این چت:</b>\n\n" : "📌 <b>Pinned notes in this chat:</b>\n\n") +
           pins.map((p, idx) => `${idx + 1}. <code>#${p.id}</code> — ${escHtml(String(p.content || "").slice(0, 140))}`).join("\n")
@@ -1008,14 +1025,14 @@ async function handleUserCallback(env, cb) {
   }
   if (data.startsWith("u:export:")) {
     const fmt = data.slice(9) || "md";
-    const res = await exportChatHistory(env, chatId, { format: fmt, chatTitle: cb.message?.chat?.title || from.first_name || "" });
+    const res = await exportChatHistory(env, scope, { format: fmt, chatTitle: cb.message?.chat?.title || from.first_name || "" });
     if (!res.ok) {
       await answerCallback(env, cb.id, fa ? "📭 تاریخچه‌ای وجود ندارد" : "📭 No history to export", true);
       return;
     }
     await answerCallback(env, cb.id, fa ? `📤 در حال ارسال ${res.format.toUpperCase()}…` : `📤 Sending ${res.format.toUpperCase()}…`);
     const caption = fa ? `📤 خروجی ${res.count} پیام (${res.format.toUpperCase()})` : `📤 Exported ${res.count} messages (${res.format.toUpperCase()})`;
-    await sendDocument(env, chatId, res.filename, new TextEncoder().encode(res.content), res.mime, caption);
+    await sendDocument(env, chatId, { name: res.filename, data: new TextEncoder().encode(res.content), mime: res.mime }, caption);
     return;
   }
   if (data.startsWith("u:w:")) {

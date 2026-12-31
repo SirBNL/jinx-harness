@@ -266,7 +266,18 @@ function buildBody(env, req, model) {
   if (req.stream) { body.stream = true; body.stream_options = { include_usage: true }; }
   if (req.temperature != null) body.temperature = req.temperature;
   if (req.max_tokens != null) body.max_tokens = req.max_tokens;
-  if (/deepseek/i.test(String(model))) body.reasoning_effort = "high";
+  // Only send vendor-specific fields to compatible model families. All
+  // models also get local iteration, history and validation budgets.
+  if (req.effort && /(?:^|\/)(?:gpt-5(?:[.-]|$)|o[134](?:-|$))/i.test(model)) {
+    body.reasoning_effort = req.effort === "max" ? "high" : req.effort;
+    delete body.temperature;
+    if (body.max_tokens != null) {
+      body.max_completion_tokens = body.max_tokens;
+      delete body.max_tokens;
+    }
+  } else if (/deepseek/i.test(String(model))) {
+    body.reasoning_effort = req.effort === "max" ? "max" : "high";
+  }
   return body;
 }
 function headers(env, p) {
@@ -536,9 +547,17 @@ async function chat(env, req, model) {
   const cfgPr = await (await import("../lib/settings.js")).getConfig(env);
   const prov = activeProviderOf(cfgPr);
   const mdl = model || prov && prov.model || cfgPr.agent.model;
-  const body = buildBody(env, req, mdl);
-  const run = async (p, usedModel) => {
-    const out = req.stream ? await streamOnce(env, body, req, p) : await once(env, body, req, p);
+  const run = async (p, usedModel, input = req) => {
+    const body = buildBody(env, input, usedModel);
+    const request = () => req.stream ? streamOnce(env, body, input, p) : once(env, body, input, p);
+    let out;
+    try { out = await request(); }
+    catch (error) {
+      if (!body.reasoning_effort || error.filtered || ![400,422].includes(error.status) ||
+          !/reasoning[_ ]effort/i.test(error.body) || req.signal?.aborted) throw error;
+      delete body.reasoning_effort;
+      out = await request();
+    }
     return { ...out, model: usedModel || mdl };
   };
   const primary = async () => {
@@ -570,10 +589,9 @@ async function chat(env, req, model) {
     if (fb.baseUrl === (prov?.baseUrl || env.JINX_BASE_URL || "").replace(/\/+$/, "") && fb.model === mdl &&
         (fb.apiKey === (prov?.apiKey || env.JINX_API_KEY) || (!prov && jinxPoolKeys(env).some(k => k.key === fb.apiKey)))) throw e;
     console.warn(`[jinx] primary provider unavailable (${e.status || e.kind}), trying fallback model`);
-    const fbBody = buildBody(env, reqWithoutImages(req), fb.model);
+
     try {
-      const fbOut = req.stream ? await streamOnce(env, fbBody, req, fb) : await once(env, fbBody, req, fb);
-      return { ...fbOut, model: fb.model };
+      return await run(fb, fb.model, reqWithoutImages(req));
     } catch (e2) {
       if (e2.filtered || req.signal?.aborted) throw e2;
       if (e instanceof StreamFailure && e2 instanceof StreamFailure) {

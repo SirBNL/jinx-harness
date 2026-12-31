@@ -1,3 +1,5 @@
+import { currentThread, isPrivate, setPending } from "../lib/studio.js";
+import { studioCallback, studioInput } from "./studio.js";
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/bot/dispatcher.js
 
 import { confirmPrivate, resumePrivate, tryMedia } from "./handoff.js";
@@ -45,9 +47,14 @@ async function handleUpdate(env, update, resume) {
       const { handleAdminCallback: handleAdminCallback2 } = await import("./admin.js");
       const { handleUserCallback: handleUserCallback2 } = await import("./commands.js");
       const data = update.callback_query.data || "";
+      const studioAction = data.startsWith("st:");
+      if (studioAction) {
+        const { answerCallback } = await import("../lib/tg.js");
+        await answerCallback(env, update.callback_query.id).catch(() => {});
+      }
       let cbRes = void 0;
       try {
-        if (data.startsWith("u:") || data.startsWith("s:")) {
+        if (studioAction || data.startsWith("u:") || data.startsWith("s:")) {
           const { from: user, message } = update.callback_query;
           const chat = message?.chat;
           if (!chat || !user?.id) return;
@@ -56,6 +63,7 @@ async function handleUpdate(env, update, resume) {
           const gate = await evaluateAccess(env, { user, chat, cfg, admin: admin_id === user.id });
           if (!gate.allowed) return;
         }
+        if (studioAction) return await studioCallback(env, update.callback_query);
         if (data.startsWith("a:")) await handleAdminCallback2(env, update.callback_query);
         else if (data.startsWith("u:")) await handleUserCallback2(env, update.callback_query);
         else if (data.startsWith("s:")) await onSetupCallback(env, update.callback_query);
@@ -64,7 +72,7 @@ async function handleUpdate(env, update, resume) {
       } finally {
         try {
           const { answerCallback: answerCallback2 } = await import("../lib/tg.js");
-          await answerCallback2(env, update.callback_query.id);
+          if (!studioAction) await answerCallback2(env, update.callback_query.id);
         } catch {
         }
       }
@@ -140,7 +148,18 @@ async function onAiButton(env, cb) {
     }
     return;
   }
-  const data = (cb.data || "").slice(0, 64);
+  const scoped = /^sq:(\d+):/.exec(cb.data);
+  if (scoped) {
+    if (!isPrivate(chat2,from)) return;
+    if (String((await currentThread(env,from.id)).id) !== scoped[1]) {
+      return studioCallback(env,{...cb,data:"st:" + scoped[1] + ":home"});
+    }
+  } else if (isPrivate(chat2,from) && !(await currentThread(env,from.id)).legacy) {
+    // Buttons predating the workspace migration belong to the first Work chat.
+    return sendMessage(env,chat2.id, (from.language_code || cfg.lang.default).startsWith("fa")
+      ? "این دکمه مربوط به گفتگوی دیگری است. /chats" : "This button belongs to another chat. /chats");
+  }
+  const data = (cb.data || "").slice(scoped?.[0].length || 0, 64);
   const label = pressedButtonText(cb);
   void logEvent(env, { type: "ai_button", actor: from.id, detail: { chat: chat2.id, data, ...label ? { label } : {} } });
   const { runAgent: runAgent2 } = await import("../ai/agent.js");
@@ -256,11 +275,14 @@ async function onMessage(env, msg) {
     }
   }
   if (text === "بایست" && !msg.via_bot) return setCancellation(env, msg.chat.id, 120);
+  const studio = isPrivate(msg.chat,from) ? await currentThread(env,from.id) : null;
   if (text.startsWith("/")) {
+    if (studio?.pending) await setPending(env,studio);
     const { handleCommand: handleCommand2 } = await import("./commands.js");
     await handleCommand2(env, msg, text, admin);
     return;
   }
+  if (studio && await studioInput(env,msg,studio,lang.startsWith("fa"),admin,cfg)) return;
   {
     const { handleUiLabel: handleUiLabel2 } = await import("./commands.js");
     if (await handleUiLabel2(env, msg, text, admin)) return;
@@ -280,7 +302,7 @@ async function onMessage(env, msg) {
       return;
     }
   }
-  const __jxMedia = await __JINX_V9__.collectMedia(env, msg, lang).catch(() => null);
+  const __jxMedia = await __JINX_V9__.collectMedia(env, studio ? { ...msg, studio } : msg, lang).catch(() => null);
   if (__jxMedia && __jxMedia.deferred) return;
   const __jxImgs = (__jxMedia && __jxMedia.images) || [];
   const __jxHead = (__jxMedia && __jxMedia.fileText) || "";
@@ -310,7 +332,7 @@ async function onMessage(env, msg) {
     }
     return;
   }
-  if (msg.chat.type === "private" && msg.chat.id === from.id && await tryMedia(env, msg, lang, cfg, admin)) return;
+  if (studio?.kind === "work" && await tryMedia(env, msg, lang, cfg, admin)) return;
   const { clearCancellation: clearCancellation2 } = await import("../lib/settings.js");
   await clearCancellation2(env, msg.chat.id).catch(() => {
   });
@@ -323,13 +345,14 @@ async function onMessage(env, msg) {
     chat: msg.chat,
     user: from,
     text: usable,
+    lang,
     images: __jxImgs.length ? __jxImgs : void 0,
     source: msg.chat.type === "private" ? "private" : "group",
     replyToMessageId: msg.chat.type === "private" ? void 0 : msg.message_id,
     attachments: (__jxMedia && __jxMedia.attachments) || void 0
   });
-  if (msg.chat.type === "private") {
-    try { void __JINX_V9__.autoExtract(env, msg.chat.id, from.id); } catch {}
+  if (studio?.kind === "work" && !__jxRun?.checkpoint) {
+    try { void __JINX_V9__.autoExtract(env, studio.scope, from.id); } catch {}
   }
   return __jxRun;
 }

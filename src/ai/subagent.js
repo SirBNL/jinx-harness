@@ -41,7 +41,7 @@ async function runSubAgents(env, ctx, tasks, opts) {
   const budgetExhausted = () => !!opts.subreq && opts.subreq.used >= SUBAGENT_SUBREQ_CEIL;
   const runOne = async (task, idx) => {
     const specs = specsFor(opts.specs, task.tools);
-    const subCtx = { ...ctx, allowedTools: new Set(specs.map((s) => s.function.name)) };
+    const subCtx = { ...ctx, isSubagent: true, allowedTools: new Set(specs.map((s) => s.function.name)) };
     const report = {
       name: task.name,
       goal: task.goal,
@@ -92,6 +92,7 @@ async function runSubAgents(env, ctx, tasks, opts) {
         const estPrompt = estimateTranscriptTokens(msgs, specs);
         const res = await chat(env, {
           messages: msgs,
+          effort: ctx.studio?.effort,
           tools: specs.length ? specs : void 0,
           stream: false,
           temperature: opts.temperature,

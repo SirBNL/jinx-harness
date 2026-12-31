@@ -1,3 +1,4 @@
+import { studioAllows } from "../ai/studio.js";
 // Recovered from dist/portable.cjs (v2.1.1 security-patched) — src/tools/agents.js
 
 import { MAX_SUBAGENTS, runSubAgents } from "../ai/subagent.js";
@@ -58,7 +59,8 @@ var agentTools = [
       const raw = Array.isArray(args.agents) ? args.agents : [];
       if (!raw.length) return { error: `agents[] is required \u2014 pass 1-${MAX_SUBAGENTS} sub-agent specs, each with a goal.` };
       const cfg = await getConfig(ctx.env);
-      const specs = enabledToolSpecs(cfg, !!ctx.env.BROWSER);
+      const specs = enabledToolSpecs(cfg, !!ctx.env.BROWSER)
+        .filter(t => (!ctx.allowedTools || ctx.allowedTools.has(t.function.name)) && studioAllows(ctx.studio, t.function.name, true));
       const deadlineAt = Math.min(
         ctx.deadlineAt ?? Date.now() + 8 * 6e4,
         Date.now() + 9 * 6e4

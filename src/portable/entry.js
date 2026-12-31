@@ -10,6 +10,7 @@ import autonomous_247_default from "../../migrations/0006_autonomous_247.sql";
 import skills_coding_v25_default from "../../migrations/0007_skills_and_coding_v25.sql";
 import task_claims_default from "../../migrations/0008_task_claims.sql";
 import telegram_delivery from "../../migrations/0009_telegram_delivery.sql";
+import studio from "../../migrations/0010_studio.sql";
 import { applyMigrations, config, defaultDbPath, exitFail, installBackups, installCrashGuard, installFileLogger, installMaxLife, installSingleInstance, makeD1, makeDurable, onShutdown, openDatabase, readAssetBytes, startIngestion } from "../../portable/runtime.mjs";
 import { cronTick } from "../bot/cron.js";
 import { RUNTIME_VERSION, buildRuntimeEnv, intEnv, validateBootConfig } from "../core/config.js";
@@ -33,7 +34,8 @@ var MIGRATIONS = [
   ["0006_autonomous_247.sql", autonomous_247_default],
   ["0007_skills_and_coding_v25.sql", skills_coding_v25_default],
   ["0008_task_claims.sql", task_claims_default],
-  ["0009_telegram_delivery.sql", telegram_delivery]
+  ["0009_telegram_delivery.sql", telegram_delivery],
+  ["0010_studio.sql", studio]
 ];
 async function main() {
   const cfg = config();

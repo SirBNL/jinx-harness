@@ -107,5 +107,5 @@ var CRC_TABLE = (() => {
 })();
 
 export {
-  makeZip
+  makeZip, crc32
 };

@@ -54,7 +54,17 @@ async function canTarget(ctx, chatId) {
   if (await JinxSec.chatRegistered(ctx.env, chatId)) return false;
   return await userAuthorityOver(ctx.env, chatId, ctx.user?.id ?? 0) !== null;
 }
-async function buildButtons(ctx, buttons) {
+// Include the original private dialogue in interactive answers. Telegram
+// limits callback_data to 64 bytes, including any multibyte characters.
+function scopedData(thread, data) {
+  let result = thread ? "sq:" + thread.id + ":" : "";
+  for (const char of data) {
+    if (Buffer.byteLength(result + char) > 64) break;
+    result += char;
+  }
+  return result;
+}
+async function buildButtons(ctx, buttons, chatId) {
   const lib = await premiumMap(ctx.env);
   const rows2 = [];
   let count2 = 0;
@@ -64,6 +74,7 @@ async function buildButtons(ctx, buttons) {
     for (const b of Array.isArray(rowSpec) ? rowSpec : [rowSpec]) {
       if (!b || typeof b !== "object" || !b.text || count2 >= 20) continue;
       const data = String(b.data || b.callback_data || "").slice(0, 64);
+      if (/^(?:st|sq|a|s|u|x|handoff):/.test(data)) continue;
       const url = b.url ? String(b.url) : void 0;
       if (url && !/^https?:\/\/\S+$/i.test(url)) continue;
       if (!data && !url && !b.web_app) continue;
@@ -74,7 +85,7 @@ async function buildButtons(ctx, buttons) {
       if (iconId) btn.icon_custom_emoji_id = iconId;
       if (b.style && ["danger", "success", "primary"].includes(String(b.style))) btn.style = String(b.style);
       if (url) btn.url = url;
-      else btn.callback_data = data;
+      else btn.callback_data = scopedData(chatId === ctx.chat.id ? ctx.studio : null, data);
       row.push(btn);
       count2++;
       if (row.length >= 4) break;
@@ -119,7 +130,7 @@ var tgTools = [
       }
       let reply_markup;
       if (args.buttons) {
-        reply_markup = await buildButtons(ctx, args.buttons);
+        reply_markup = await buildButtons(ctx, args.buttons, chatId);
         if (!reply_markup) return { error: "buttons present but none valid \u2014 each needs {text, data|url}." };
       }
       try {
@@ -164,7 +175,7 @@ var tgTools = [
       if (!question) return { error: "question required" };
       if (options.length < 2) return { error: 'Pass 2-6 options (a yes/no question needs ["\u0628\u0644\u0647","\u062E\u06CC\u0631"]).' };
       const seed = ctx.state.askSeq = (ctx.state.askSeq || 0) + 1;
-      const rows2 = [options.map((text, i) => ({ text, callback_data: `q:${seed}:${i}` }))];
+      const rows2 = [options.map((text, i) => ({ text, callback_data: scopedData(ctx.studio, `q:${seed}:${i}`) }))];
       try {
         await sendMessage(ctx.env, ctx.chat.id, `\u2753 <b>${escHtml(question)}</b>`, {
           parse_mode: "HTML",

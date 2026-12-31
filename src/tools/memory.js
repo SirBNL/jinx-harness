@@ -39,7 +39,7 @@ var memoryTools = [
       if (!content) return { error: "content required" };
       const wantUser = String(args.scope) === "user" && ctx.chat.type !== "private" && !!ctx.user;
       return await __JINX_V9__.writeMemory(ctx.env, {
-        chatId: wantUser ? ctx.user.id : ctx.chat.id,
+        chatId: wantUser ? ctx.user.id : ctx.studio?.scope ?? ctx.chat.id,
         userId: ctx.user?.id ?? null,
         scope: wantUser ? "user" : "chat",
         content,
@@ -93,7 +93,7 @@ var memoryTools = [
         return items.length ? { matches: items } : { matches: [], note: "No memories matched this keyword." };
       }
       return await __JINX_V9__.searchMemory(ctx.env, {
-        chatId: ctx.chat.id,
+        chatId: ctx.studio?.scope ?? ctx.chat.id,
         userId: ctx.user?.id ?? 0,
         query: q,
         limit: args.limit,
@@ -122,7 +122,7 @@ var memoryTools = [
         `SELECT kind, content, ts, scope FROM memories
      WHERE (chat_id = ? AND scope = 'chat') OR (chat_id = ? AND scope = 'user')
      ORDER BY ts DESC LIMIT 15`
-      ).bind(ctx.chat.id, ctx.user.id).all();
+      ).bind(ctx.studio?.scope ?? ctx.chat.id, ctx.user.id).all();
       return {
         user: {
           id: ctx.user.id,
