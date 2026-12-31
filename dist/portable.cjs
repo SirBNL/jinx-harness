@@ -251,7 +251,7 @@ var init_config = __esm({
   "src/core/config.js"() {
     import_config = __toESM(require_config(), 1);
     init_errors();
-    RUNTIME_VERSION = "2.6.0";
+    RUNTIME_VERSION = "2.7.0";
     ENGINE_VERSION = "9.6.1-oss";
     PORTABLE_DEFAULTS = Object.freeze({
       TIMEZONE: "Asia/Tehran",

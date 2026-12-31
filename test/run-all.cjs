@@ -64,9 +64,17 @@ if (!['0008_task_claims.sql', '0009_telegram_delivery.sql', 'runDueTasks', 'hand
   console.log('  ✗ dist/portable.cjs is missing scheduler support. Run npm run build.');
   staticOk = false;
 }
+if (!['0010_studio.sql', '0011_project_runs.sql', 'startProjectWorker', 'studioCommand'].every(s => bundle.includes(s))) {
+  console.log('  ✗ dist/portable.cjs is missing project or workspace support. Run npm run build.');
+  staticOk = false;
+}
+if (!bundle.includes(`RUNTIME_VERSION = "${version}"`) || require('../package-lock.json').packages[''].version !== version) {
+  console.log('  ✗ Package, lockfile and bundled runtime versions must match.');
+  staticOk = false;
+}
 sections.push({ name: 'static: syntax + bundle wiring', ok: staticOk, out: '' });
 if (!staticOk) failed++;
-console.log((staticOk ? ' ✓' : ' ✗') + ' static: syntax (' + files.length + ' files) + bundle v2.6 wiring');
+console.log((staticOk ? ' ✓' : ' ✗') + ' static: syntax (' + files.length + ' files) + bundle v' + version + ' wiring');
 
 run('bundle matches source', ['scripts/build.mjs', '--check']);
 run('portable self-tests', ['dist/portable.cjs'], {

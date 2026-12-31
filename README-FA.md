@@ -6,7 +6,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/release-v2.6.1-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v2.7.0-f59e0b?style=flat-square)](https://github.com/SirBNL/jinx-harness/releases/tag/v2.7.0)
 [![Node](https://img.shields.io/badge/node-20%2B-10b981?style=flat-square)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
